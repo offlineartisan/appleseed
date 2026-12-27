@@ -3,7 +3,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from Rattle.appleseed_opt.crate.given use oct_decode_batch_opt-given, oct_encode_batch_opt-given
+from Rattle.appleseed_opt.crate.given use check_vectors-given, oct_decode_batch_opt-given, oct_encode_batch_opt-given
 from Rattle.appleseed_opt.specs use
     clane_f32, lane_f32, lane_z, oct_decode_x, oct_decode_y, oct_decode_z, oct_encode_bx,
     oct_encode_by
@@ -64,4 +64,12 @@ oct_encode_batch_opt = record {
                 (lane_f32 now.src.now (k * 3 + 1))
                 (lane_f32 now.src.now (k * 3 + 2))));
   enc_opt-measure = λ now. now.n - now.i;
+}
+
+abbrev pub check_vectors {𝓁} : check_vectors-given {𝓁, _}
+check_vectors = record {
+  bits = λ now. now.k ≤ 20;
+  bits-measure = λ now. 20 - now.k;
+  decoded = λ now. now.j ≤ 30;
+  decoded-measure = λ now. 30 - now.j;
 }

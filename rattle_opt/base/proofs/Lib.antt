@@ -4,6 +4,12 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌
 from Rattle.appleseed_base.crate.needs use
+    check_axes-assert_eq!abort-else-bits-eq-allowed-goal,
+    check_axes-assert_eq!abort-else-bits-eq0-allowed-goal,
+    check_axes-assert_eq!abort-else-out-eq-allowed-goal,
+    check_axes-assert_eq!abort-else-out-eq0-allowed-goal,
+    check_axes-assert_eq!abort-else-out-eq0-2-allowed-goal,
+    check_axes-assert_eq!abort-else-out-eq-2-allowed-goal,
     oct_decode_batch_base-dec-preserved-goal, oct_decode_one-returns-clause-rx-goal,
     oct_decode_one-returns-clause-ry-goal, oct_decode_one-returns-clause-rz-goal,
     oct_encode_one_base-returns-clause-rx-goal, oct_encode_one_base-returns-clause-ry-goal
@@ -641,3 +647,62 @@ oct_decode_batch_base-dec-preserved known =
                      known.oct_decode_one-x.ensures.ry,
                      known.oct_decode_one-x.ensures.rz)
         ] )
+
+pub check_axes-assert_eq!abort-else-bits-eq-allowed {𝓁} : check_axes-assert_eq!abort-else-bits-eq-allowed-goal {𝓁}
+check_axes-assert_eq!abort-else-bits-eq-allowed known =
+    let bits = known.borrow-oct_encode_batch_base.new in
+    let encoded : (lane_z bits 0 ≡ pos 32767) × (lane_z bits 1 ≡ pos 0) =
+        known.oct_encode_batch_base.ensures.vals 0 omega in
+    grind default_tactic
+
+pub check_axes-assert_eq!abort-else-bits-eq0-allowed {𝓁} : check_axes-assert_eq!abort-else-bits-eq0-allowed-goal {𝓁}
+check_axes-assert_eq!abort-else-bits-eq0-allowed known =
+    let bits = known.borrow-oct_encode_batch_base.new in
+    let encoded : (lane_z bits 0 ≡ pos 32767) × (lane_z bits 1 ≡ pos 0) =
+        known.oct_encode_batch_base.ensures.vals 0 omega in
+    grind default_tactic
+
+pub check_axes-assert_eq!abort-else-out-eq-allowed {𝓁} : check_axes-assert_eq!abort-else-out-eq-allowed-goal {𝓁}
+check_axes-assert_eq!abort-else-out-eq-allowed known =
+    let bits = known.borrow-oct_encode_batch_base.new in
+    let encoded : (lane_z bits 0 ≡ pos 32767) × (lane_z bits 1 ≡ pos 0) =
+        known.oct_encode_batch_base.ensures.vals 0 omega in
+    let decoded = known.oct_decode_batch_base.ensures.vals 0 omega in
+    let exact : oct_decode_x (pos 32767) (pos 0) ≡ oct_one32 = refl in
+    let value : clane_f32 known.borrow-oct_decode_batch_base.new 0 ≡ oct_one32 =
+        grind only (decoded, encoded, exact) in
+    grind default_tactic
+
+pub check_axes-assert_eq!abort-else-out-eq0-allowed {𝓁} : check_axes-assert_eq!abort-else-out-eq0-allowed-goal {𝓁}
+check_axes-assert_eq!abort-else-out-eq0-allowed known =
+    let bits = known.borrow-oct_encode_batch_base.new in
+    let encoded : (lane_z bits 0 ≡ pos 32767) × (lane_z bits 1 ≡ pos 0) =
+        known.oct_encode_batch_base.ensures.vals 0 omega in
+    let decoded = known.oct_decode_batch_base.ensures.vals 0 omega in
+    let exact : oct_decode_y (pos 32767) (pos 0) ≡ zero32 = refl in
+    let value : clane_f32 known.borrow-oct_decode_batch_base.new 1 ≡ zero32 =
+        grind only (decoded, encoded, exact) in
+    grind default_tactic
+
+pub check_axes-assert_eq!abort-else-out-eq0-2-allowed {𝓁} : check_axes-assert_eq!abort-else-out-eq0-2-allowed-goal {𝓁}
+check_axes-assert_eq!abort-else-out-eq0-2-allowed known =
+    let bits = known.borrow-oct_encode_batch_base.new in
+    let encoded : (lane_z bits 0 ≡ pos 32767) × (lane_z bits 1 ≡ pos 0) =
+        known.oct_encode_batch_base.ensures.vals 0 omega in
+    let decoded = known.oct_decode_batch_base.ensures.vals 0 omega in
+    let exact : oct_decode_z (pos 32767) (pos 0) ≡ zero32 = refl in
+    let value : clane_f32 known.borrow-oct_decode_batch_base.new 2 ≡ zero32 =
+        grind only (decoded, encoded, exact) in
+    grind default_tactic
+
+pub check_axes-assert_eq!abort-else-out-eq-2-allowed {𝓁} : check_axes-assert_eq!abort-else-out-eq-2-allowed-goal {𝓁}
+check_axes-assert_eq!abort-else-out-eq-2-allowed known =
+    let bits = known.borrow-oct_encode_batch_base.new in
+    let encoded : (lane_z bits 10 ≡ pos 32767) × (lane_z bits 11 ≡ pos 32767) =
+        known.oct_encode_batch_base.ensures.vals 5 omega in
+    let decoded = known.oct_decode_batch_base.ensures.vals 5 omega in
+    let exact : oct_decode_z (pos 32767) (pos 32767) ≡ oct_neg_one32 = refl in
+    let value : clane_f32 known.borrow-oct_decode_batch_base.new 17 ≡ oct_neg_one32 =
+        grind only (decoded, encoded, exact) in
+    grind default_tactic
+

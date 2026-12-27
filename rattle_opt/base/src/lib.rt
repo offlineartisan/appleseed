@@ -213,29 +213,31 @@ pub fn oct_encode_batch_base(src: &[f32], dst: &mut [i16], n: usize)
     }
 }
 
+pub fn check_axes() {
+    let src: [f32; 18] = [
+        1.0, 0.0, 0.0,
+        -1.0, 0.0, 0.0,
+        0.0, 1.0, 0.0,
+        0.0, -1.0, 0.0,
+        0.0, 0.0, 1.0,
+        0.0, 0.0, -1.0,
+    ];
+    let mut bits: [i16; 12] = [0; 12];
+    let mut out: [f32; 18] = [0.0; 18];
+    oct_encode_batch_base(&src, &mut bits, 6);
+    oct_decode_batch_base(&bits, &mut out, 6);
+    assert_eq!(bits[0], 32767);
+    assert_eq!(bits[1], 0);
+    assert_eq!(out[0], 1.0_f32);
+    assert_eq!(out[1], 0.0_f32);
+    assert_eq!(out[2], 0.0_f32);
+    assert_eq!(out[17], -1.0_f32);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn test_oct_roundtrip_axes() {
-        let src: [f32; 18] = [
-            1.0, 0.0, 0.0,
-            -1.0, 0.0, 0.0,
-            0.0, 1.0, 0.0,
-            0.0, -1.0, 0.0,
-            0.0, 0.0, 1.0,
-            0.0, 0.0, -1.0,
-        ];
-        let mut bits: [i16; 12] = [0; 12];
-        let mut out: [f32; 18] = [0.0; 18];
-        oct_encode_batch_base(&src, &mut bits, 6);
-        oct_decode_batch_base(&bits, &mut out, 6);
-        assert_eq!(bits[0], 32767);
-        assert_eq!(bits[1], 0);
-        assert_eq!(out[0], 1.0_f32);
-        assert_eq!(out[1], 0.0_f32);
-        assert_eq!(out[2], 0.0_f32);
-        assert_eq!(out[17], -1.0_f32);
+        super::check_axes();
     }
 }
