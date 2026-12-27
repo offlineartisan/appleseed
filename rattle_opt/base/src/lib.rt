@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved scalar reference kernels (`appleseed_base`) for `appleseedhq/appleseed`
+//! (`foundation::CompressedUnitVector` octahedral 32-bit unit vector codec).
+//!
+//! All functions are `#![total]` with `proved = True`, 0 axioms, 0 `unsafe`,
+//! and exact IEEE-754 binary32 + int16 Regime B specifications shared with
+//! `appleseed_opt`. Reuses `@rattle_dsp_proofs//dsp_core`.
+
+use core::simd::prelude::*;
+use dsp_core::{add32, div32, mul32, sqrt32_total, sub32};
+
+ghost { from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed };
+ghost { from RattleIeee.Convert use of_int };
+ghost { from RattleIeee.Float use binary32, canonicalize };
+
+const ONE_F32: f32 = 1.0_f32;
+const NEG_ONE_F32: f32 = -1.0_f32;
+const SCALE_32767: f32 = 32767.0_f32;
+const RCP_32767: f32 = 3.051850945e-5_f32; // exact 1.0f / 32767.0f = 0x38000100
+
+#[inline(always)]
+pub fn i16_to_f32(b: i16) -> f32
+    ensures { result ≡ of_int binary32 b }
+{
+    i16x2::from_array([b, 0]).cast::<f32>().to_array()[0]
+}
+
+#[inline(always)]
+pub fn f32_to_i16(x: f32) -> i16
+    ensures { result ≡ float_as_signed 16 x }
+{
+    f32x2::from_array([x, 0.0_f32]).cast::<i16>().to_array()[0]
+}
+
+#[inline(always)]
+pub fn sign_not_zero(v: f32) -> f32
+    ensures { result ≡ specs.oct_sign_not_zero v }
+{
+    if v < 0.0_f32 {
+        NEG_ONE_F32
+    } else {
+        ONE_F32
+    }
+}
+
+#[inline(always)]
+pub fn clamp_unit(x: f32) -> f32
+    ensures { result ≡ specs.oct_clamp_unit x }
+{
+    if x < NEG_ONE_F32 {
+        NEG_ONE_F32
+    } else if ONE_F32 < x {
+        ONE_F32
+    } else {
+        x
+    }
+}
+
+#[inline(always)]
+pub fn floor16(f: f32) -> i16
+    ensures { result ≡ specs.oct_floor16 f }
+{
+    f32_to_i16(mul32(clamp_unit(f), SCALE_32767).floor())
+}
+
+#[inline(always)]
+pub fn oct_decode_one(bx: i16, by: i16) -> (f32, f32, f32)
+    ensures rx { canonicalize result.0 ≡ specs.oct_decode_x bx by }
+    ensures ry { canonicalize result.1 ≡ specs.oct_decode_y bx by }
+    ensures rz { canonicalize result.2 ≡ specs.oct_decode_z bx by }
+{
+    let ux = clamp_unit(mul32(i16_to_f32(bx), RCP_32767));
+    let uy = clamp_unit(mul32(i16_to_f32(by), RCP_32767));
+    let vz = sub32(ONE_F32, add32(ux.abs(), uy.abs()));
+
+    let (vx, vy) = if vz < 0.0_f32 {
+        (
+            mul32(sub32(ONE_F32, uy.abs()), sign_not_zero(ux)),
+            mul32(sub32(ONE_F32, ux.abs()), sign_not_zero(uy)),
+        )
+    } else {
+        (ux, uy)
+    };
+
+    let sq = add32(add32(mul32(vx, vx), mul32(vy, vy)), mul32(vz, vz));
+    let n = sqrt32_total(sq);
+    let rcp_n = div32(ONE_F32, n);
+    (mul32(vx, rcp_n), mul32(vy, rcp_n), mul32(vz, rcp_n))
+}
+
+#[inline(always)]
+pub fn oct_cand_err_scalar(vx: f32, vy: f32, vz: f32, bx: i16, by: i16) -> f32
+    ensures { canonicalize result ≡ canonicalize (specs.oct_cand_err vx vy vz bx by) }
+{
+    let (dx, dy, dz) = oct_decode_one(bx, by);
+    add32(add32(mul32(vx, dx), mul32(vy, dy)), mul32(vz, dz)).abs()
+}
+
+#[inline(always)]
+pub fn oct_argmax4_seq_rt(e0: f32, e1: f32, e2: f32, e3: f32) -> u32
+    ensures { result ≡ specs.oct_argmax4_seq (canonicalize e0) (canonicalize e1) (canonicalize e2) (canonicalize e3) }
+{
+    let mut best_err: f32 = 0.0_f32;
+    let mut best_tag: u32 = 0;
+
+    if best_err < e0 {
+        best_err = e0;
+        best_tag = 1;
+    }
+    if best_err < e1 {
+        best_err = e1;
+        best_tag = 2;
+    }
+    if best_err < e2 {
+        best_err = e2;
+        best_tag = 3;
+    }
+    if best_err < e3 {
+        best_tag = 4;
+    }
+    best_tag
+}
+
+#[inline(always)]
+pub fn oct_encode_one_base(vx: f32, vy: f32, vz: f32) -> (i16, i16)
+    ensures rx { result.0 ≡ specs.oct_encode_bx vx vy vz }
+    ensures ry { result.1 ≡ specs.oct_encode_by vx vy vz }
+{
+    let inv_l1 = div32(ONE_F32, add32(add32(vx.abs(), vy.abs()), vz.abs()));
+
+    let (bx0, by0) = if vz <= 0.0_f32 {
+        let px = mul32(sub32(ONE_F32, mul32(vy, inv_l1).abs()), sign_not_zero(vx));
+        let py = mul32(sub32(ONE_F32, mul32(vx, inv_l1).abs()), sign_not_zero(vy));
+        (floor16(px), floor16(py))
+    } else {
+        (floor16(mul32(vx, inv_l1)), floor16(mul32(vy, inv_l1)))
+    };
+
+    let bx1 = bx0.wrapping_add(1);
+    let by1 = by0.wrapping_add(1);
+
+    let e0 = oct_cand_err_scalar(vx, vy, vz, bx0, by0);
+    let e1 = oct_cand_err_scalar(vx, vy, vz, bx0, by1);
+    let e2 = oct_cand_err_scalar(vx, vy, vz, bx1, by0);
+    let e3 = oct_cand_err_scalar(vx, vy, vz, bx1, by1);
+    let tag = oct_argmax4_seq_rt(e0, e1, e2, e3);
+
+    if tag == 1 {
+        (bx0, by0)
+    } else if tag == 2 {
+        (bx0, by1)
+    } else if tag == 3 {
+        (bx1, by0)
+    } else if tag == 4 {
+        (bx1, by1)
+    } else {
+        (0, 0)
+    }
+}
+
+pub fn oct_decode_batch_base(src: &[i16], dst: &mut [f32], n: usize)
+    requires { (length src.now ≡ n * 2) × (length dst.old ≡ n * 3) }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < n →
+            (specs.clane_f32 dst.new (k * 3)
+                ≡ specs.oct_decode_x (specs.lane_z src.now (k * 2)) (specs.lane_z src.now (k * 2 + 1)))
+            × (specs.clane_f32 dst.new (k * 3 + 1)
+                ≡ specs.oct_decode_y (specs.lane_z src.now (k * 2)) (specs.lane_z src.now (k * 2 + 1)))
+            × (specs.clane_f32 dst.new (k * 3 + 2)
+                ≡ specs.oct_decode_z (specs.lane_z src.now (k * 2)) (specs.lane_z src.now (k * 2 + 1)))
+    }
+{
+    let mut i: usize = 0;
+    'dec: while i < n {
+        let (x, y, z) = oct_decode_one(src[i * 2], src[i * 2 + 1]);
+        let off = i * 3;
+        dst[off] = x;
+        dst[off + 1] = y;
+        dst[off + 2] = z;
+        i += 1;
+    }
+}
+
+pub fn oct_encode_batch_base(src: &[f32], dst: &mut [i16], n: usize)
+    requires { (length src.now ≡ n * 3) × (length dst.old ≡ n * 2) }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < n →
+            (specs.lane_z dst.new (k * 2)
+                ≡ specs.oct_encode_bx
+                    (specs.lane_f32 src.now (k * 3))
+                    (specs.lane_f32 src.now (k * 3 + 1))
+                    (specs.lane_f32 src.now (k * 3 + 2)))
+            × (specs.lane_z dst.new (k * 2 + 1)
+                ≡ specs.oct_encode_by
+                    (specs.lane_f32 src.now (k * 3))
+                    (specs.lane_f32 src.now (k * 3 + 1))
+                    (specs.lane_f32 src.now (k * 3 + 2)))
+    }
+{
+    let mut i: usize = 0;
+    'enc: while i < n {
+        let s = i * 3;
+        let (bx, by) = oct_encode_one_base(src[s], src[s + 1], src[s + 2]);
+        let d = i * 2;
+        dst[d] = bx;
+        dst[d + 1] = by;
+        i += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_oct_roundtrip_axes() {
+        let src: [f32; 18] = [
+            1.0, 0.0, 0.0,
+            -1.0, 0.0, 0.0,
+            0.0, 1.0, 0.0,
+            0.0, -1.0, 0.0,
+            0.0, 0.0, 1.0,
+            0.0, 0.0, -1.0,
+        ];
+        let mut bits: [i16; 12] = [0; 12];
+        let mut out: [f32; 18] = [0.0; 18];
+        oct_encode_batch_base(&src, &mut bits, 6);
+        oct_decode_batch_base(&bits, &mut out, 6);
+        assert_eq!(bits[0], 32767);
+        assert_eq!(bits[1], 0);
+        assert_eq!(out[0], 1.0_f32);
+        assert_eq!(out[1], 0.0_f32);
+        assert_eq!(out[2], 0.0_f32);
+        assert_eq!(out[17], -1.0_f32);
+    }
+}

@@ -1,0 +1,643 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌
+from Rattle.appleseed_base.crate.needs use
+    oct_decode_batch_base-dec-preserved-goal, oct_decode_one-returns-clause-rx-goal,
+    oct_decode_one-returns-clause-ry-goal, oct_decode_one-returns-clause-rz-goal,
+    oct_encode_one_base-returns-clause-rx-goal, oct_encode_one_base-returns-clause-ry-goal
+from Rattle.appleseed_base.specs use
+    clane_f32, lane_z, oct_argmax4_seq, oct_cand_err, oct_clamp_unit, oct_coord_u, oct_decode_x,
+    oct_decode_y, oct_decode_z, oct_encode_bx, oct_encode_by, oct_floor16, oct_inv_l1,
+    oct_neg_one32, oct_one32, oct_pick_bx, oct_pick_by, oct_proj_bx, oct_proj_by, oct_raw_x,
+    oct_raw_y, oct_raw_z, oct_rcp32767, oct_rcp_norm, oct_scale32767, oct_sign_not_zero, oct_win,
+    oct_wrap_inc16, zero32
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.dsp_core.specs.Lemmas.Canon use
+    add-canon-l, add-canon-r, canon, canon-idem, div-canon-l, div-canon-r, float_as_signed-canon,
+    le_canon_l, le_canon_r, lt-abs-canon-l, lt-abs-canon-r, lt_canon_l, lt_canon_r, mul-canon-l,
+    mul-canon-r, sqrt-canon, sub-canon-l, sub-canon-r, to_whole-canon
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use elem_lane_f32
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub, to_whole, toward_negative
+from RattleIeee.Compare use lt
+from RattleIeee.Convert use of_int
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed
+from RattleIeee.Float use Float, Format, binary32, canonicalize, with_sign
+from RattleIntegers.Integer use pos, ℤ
+from native.List use elements, get_elem?-eq-get_or, lengths
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Fast O(1) canonicalization congruence lemmas.
+pub canon_abs_canon : (x : Float) → canonicalize (with_sign false (canonicalize x)) ≡ canonicalize (with_sign false x)
+canon_abs_canon _ = grind
+
+pub add_abs_canon_l : (fmt : Format) (x y : Float) → add fmt (with_sign false (canonicalize x)) y ≡ add fmt (with_sign false x) y
+add_abs_canon_l _ _ _ = grind
+
+pub add_abs_canon_r : (fmt : Format) (x y : Float) → add fmt x (with_sign false (canonicalize y)) ≡ add fmt x (with_sign false y)
+add_abs_canon_r _ _ _ = grind
+
+pub sub_abs_canon_r : (fmt : Format) (x y : Float) → sub fmt x (with_sign false (canonicalize y)) ≡ sub fmt x (with_sign false y)
+sub_abs_canon_r _ _ _ = grind
+
+pub oct_clamp_unit_canon : (x : Float) → canonicalize (oct_clamp_unit (canonicalize x)) ≡ canonicalize (oct_clamp_unit x)
+oct_clamp_unit_canon _ = grind
+
+pub oct_floor16_canon : (x : Float) → oct_floor16 (canonicalize x) ≡ oct_floor16 x
+oct_floor16_canon x =
+    let h0 = oct_clamp_unit_canon x in
+    let h1 = sym (mul-canon-l binary32 (oct_clamp_unit (canonicalize x)) oct_scale32767)
+        ∙ ap (λ u. mul binary32 u oct_scale32767) h0
+        ∙ mul-canon-l binary32 (oct_clamp_unit x) oct_scale32767 in
+    ap (λ u. float_as_signed 16 (to_whole toward_negative binary32 u)) h1
+
+pub oct_sign_not_zero_canon : (x : Float) → oct_sign_not_zero (canonicalize x) ≡ oct_sign_not_zero x
+oct_sign_not_zero_canon x = ap (λ b. cond b oct_neg_one32 oct_one32) (lt_canon_l x zero32)
+
+pub lt_eq_of_canon :
+    (x y x' y' : Float)
+    → canonicalize x ≡ canonicalize x'
+    → canonicalize y ≡ canonicalize y'
+    → lt x y ≡ lt x' y'
+lt_eq_of_canon x y x' y' hx hy =
+    sym (lt_canon_l x y)
+    ∙ sym (lt_canon_r (canonicalize x) y)
+    ∙ ap (λ u. lt u (canonicalize y)) hx
+    ∙ ap (λ v. lt (canonicalize x') v) hy
+    ∙ lt_canon_r (canonicalize x') y'
+    ∙ lt_canon_l x' y'
+
+pub oct_win_canon :
+    (x y x' y' : Float) (tx ty : ℕ)
+    → canonicalize x ≡ canonicalize x'
+    → canonicalize y ≡ canonicalize y'
+    → (canonicalize (oct_win (x, tx) (y, ty)).0 ≡ canonicalize (oct_win (x', tx) (y', ty)).0)
+      × ((oct_win (x, tx) (y, ty)).1 ≡ (oct_win (x', tx) (y', ty)).1)
+oct_win_canon x y x' y' tx ty hx hy = go (lt x y) refl (lt_eq_of_canon x y x' y' hx hy)
+  where
+    go :
+      (b : Bool) → lt x y ≡ b → lt x y ≡ lt x' y'
+      → (canonicalize (oct_win (x, tx) (y, ty)).0 ≡ canonicalize (oct_win (x', tx) (y', ty)).0)
+        × ((oct_win (x, tx) (y, ty)).1 ≡ (oct_win (x', tx) (y', ty)).1)
+    go true hb heq =
+      let hb' : lt x' y' ≡ true = sym heq ∙ hb in
+      (grind_qf only (hb, hb', hy), grind_qf only (hb, hb'))
+    go false hb heq =
+      let hb' : lt x' y' ≡ false = sym heq ∙ hb in
+      (grind_qf only (hb, hb', hx), grind_qf only (hb, hb'))
+
+pub oct_argmax4_seq_congr :
+    (e0 e1 e2 e3 f0 f1 f2 f3 : Float)
+    → canonicalize e0 ≡ canonicalize f0
+    → canonicalize e1 ≡ canonicalize f1
+    → canonicalize e2 ≡ canonicalize f2
+    → canonicalize e3 ≡ canonicalize f3
+    → oct_argmax4_seq e0 e1 e2 e3 ≡ oct_argmax4_seq f0 f1 f2 f3
+oct_argmax4_seq_congr e0 e1 e2 e3 f0 f1 f2 f3 h0 h1 h2 h3 =
+    let s1 = oct_win (zero32, 0) (e0, 1) in
+    let t1 = oct_win (zero32, 0) (f0, 1) in
+    let p1 = oct_win_canon zero32 e0 zero32 f0 0 1 refl h0 in
+    let s2 = oct_win s1 (e1, 2) in
+    let t2 = oct_win t1 (f1, 2) in
+    let p2 = oct_win_canon s1.0 e1 t1.0 f1 s1.1 2 p1.0 h1 in
+    let s3 = oct_win s2 (e2, 3) in
+    let t3 = oct_win t2 (f2, 3) in
+    let q2 : s2.1 ≡ t2.1 = p2.1 ∙ ap (λ tg. (oct_win (t1.0, tg) (f1, 2)).1) p1.1 in
+    let v2 : canonicalize s2.0 ≡ canonicalize t2.0 =
+      p2.0 ∙ ap (λ tg. canonicalize (oct_win (t1.0, tg) (f1, 2)).0) p1.1 in
+    let p3 = oct_win_canon s2.0 e2 t2.0 f2 s2.1 3 v2 h2 in
+    let q3 : s3.1 ≡ t3.1 = p3.1 ∙ ap (λ tg. (oct_win (t2.0, tg) (f2, 3)).1) q2 in
+    let v3 : canonicalize s3.0 ≡ canonicalize t3.0 =
+      p3.0 ∙ ap (λ tg. canonicalize (oct_win (t2.0, tg) (f2, 3)).0) q2 in
+    let p4 = oct_win_canon s3.0 e3 t3.0 f3 s3.1 4 v3 h3 in
+    p4.1 ∙ ap (λ tg. (oct_win (t3.0, tg) (f3, 4)).1) q3
+
+pub mul_eq_of_canon :
+    (a b a' b' : Float)
+    → canonicalize a ≡ canonicalize a'
+    → canonicalize b ≡ canonicalize b'
+    → mul binary32 a b ≡ mul binary32 a' b'
+mul_eq_of_canon a b a' b' ha hb =
+    sym (mul-canon-l binary32 a b)
+    ∙ sym (mul-canon-r binary32 (canonicalize a) b)
+    ∙ ap (λ u. mul binary32 u (canonicalize b)) ha
+    ∙ ap (λ v. mul binary32 (canonicalize a') v) hb
+    ∙ mul-canon-r binary32 (canonicalize a') b'
+    ∙ mul-canon-l binary32 a' b'
+
+pub add_eq_of_canon :
+    (a b a' b' : Float)
+    → canonicalize a ≡ canonicalize a'
+    → canonicalize b ≡ canonicalize b'
+    → add binary32 a b ≡ add binary32 a' b'
+add_eq_of_canon a b a' b' ha hb =
+    sym (add-canon-l binary32 a b)
+    ∙ sym (add-canon-r binary32 (canonicalize a) b)
+    ∙ ap (λ u. add binary32 u (canonicalize b)) ha
+    ∙ ap (λ v. add binary32 (canonicalize a') v) hb
+    ∙ add-canon-r binary32 (canonicalize a') b'
+    ∙ add-canon-l binary32 a' b'
+
+pub oct_decode_finish :
+    (bx by : ℤ) (vx vy vz sq n rcp_n out_x out_y out_z : Float)
+    → canonicalize vx ≡ canonicalize (oct_raw_x bx by)
+    → canonicalize vy ≡ canonicalize (oct_raw_y bx by)
+    → canonicalize vz ≡ oct_raw_z bx by
+    → canonicalize sq ≡ add binary32 (add binary32 (mul binary32 vx vx) (mul binary32 vy vy)) (mul binary32 vz vz)
+    → canonicalize n ≡ sqrt binary32 sq
+    → canonicalize rcp_n ≡ div binary32 oct_one32 n
+    → canonicalize out_x ≡ mul binary32 vx rcp_n
+    → canonicalize out_y ≡ mul binary32 vy rcp_n
+    → canonicalize out_z ≡ mul binary32 vz rcp_n
+    → (canonicalize out_x ≡ oct_decode_x bx by)
+      × (canonicalize out_y ≡ oct_decode_y bx by)
+      × (canonicalize out_z ≡ oct_decode_z bx by)
+oct_decode_finish bx by vx vy vz sq n rcp_n out_x out_y out_z hvx hvy hvz hsq hn hrcp hox hoy hoz =
+    let hvz_c : canonicalize vz ≡ canonicalize (oct_raw_z bx by) = sym (canon-idem vz) ∙ ap canonicalize hvz in
+    let hx2 = mul_eq_of_canon vx vx (oct_raw_x bx by) (oct_raw_x bx by) hvx hvx in
+    let hy2 = mul_eq_of_canon vy vy (oct_raw_y bx by) (oct_raw_y bx by) hvy hvy in
+    let hz2 = mul_eq_of_canon vz vz (oct_raw_z bx by) (oct_raw_z bx by) hvz_c hvz_c in
+    let hsq' = hsq
+      ∙ ap (λ a. add binary32 (add binary32 a (mul binary32 vy vy)) (mul binary32 vz vz)) hx2
+      ∙ ap (λ b. add binary32 (add binary32 (mul binary32 (oct_raw_x bx by) (oct_raw_x bx by)) b) (mul binary32 vz vz)) hy2
+      ∙ ap (λ c. add binary32 (add binary32 (mul binary32 (oct_raw_x bx by) (oct_raw_x bx by)) (mul binary32 (oct_raw_y bx by) (oct_raw_y bx by))) c) hz2 in
+    let hn' = hn ∙ sym (sqrt-canon binary32 sq) ∙ ap (sqrt binary32) hsq' in
+    let hrcp' = hrcp ∙ sym (div-canon-r binary32 oct_one32 n) ∙ ap (div binary32 oct_one32) hn' in
+    let hrcp_c : canonicalize rcp_n ≡ canonicalize (oct_rcp_norm bx by) =
+      sym (canon-idem rcp_n) ∙ ap canonicalize hrcp' in
+    ( hox ∙ mul_eq_of_canon vx rcp_n (oct_raw_x bx by) (oct_rcp_norm bx by) hvx hrcp_c
+    , hoy ∙ mul_eq_of_canon vy rcp_n (oct_raw_y bx by) (oct_rcp_norm bx by) hvy hrcp_c
+    , hoz ∙ mul_eq_of_canon vz rcp_n (oct_raw_z bx by) (oct_rcp_norm bx by) hvz_c hrcp_c )
+
+pub ruleset default_tactic =
+    ( auto, with_elements, canon, lanes, elements, lengths, elem_lane_f32
+    , get_elem?-eq-get_or, to_whole-canon, float_as_signed-canon
+    , lt_canon_l, lt_canon_r, le_canon_l, le_canon_r
+    , canon_abs_canon, add_abs_canon_l, add_abs_canon_r, sub_abs_canon_r
+    , oct_clamp_unit_canon, oct_sign_not_zero_canon )
+
+pub oct_decode_one-returns-clause-rx {𝓁} : oct_decode_one-returns-clause-rx-goal {𝓁}
+oct_decode_one-returns-clause-rx known =
+    let bx = known.args.bx in
+    let by = known.args.by in
+    let hux : canonicalize known.clamp_unit-ux.result ≡ canonicalize (oct_coord_u bx) =
+      ap canonicalize known.clamp_unit-ux.ensures.value
+      ∙ sym (oct_clamp_unit_canon known.mul32.result)
+      ∙ ap (λ m. canonicalize (oct_clamp_unit m)) (known.mul32.ensures.value ∙ ap (λ a. mul binary32 a oct_rcp32767) known.i16_to_f32.ensures.value) in
+    let huy : canonicalize known.clamp_unit-uy.result ≡ canonicalize (oct_coord_u by) =
+      ap canonicalize known.clamp_unit-uy.ensures.value
+      ∙ sym (oct_clamp_unit_canon known.mul32-2.result)
+      ∙ ap (λ m. canonicalize (oct_clamp_unit m)) (known.mul32-2.ensures.value ∙ ap (λ a. mul binary32 a oct_rcp32767) known.i16_to_f32-2.ensures.value) in
+    let hadd : canonicalize known.add32.result ≡ add binary32 (with_sign false (oct_coord_u bx)) (with_sign false (oct_coord_u by)) =
+      known.add32.ensures.value
+      ∙ ap (λ a. add binary32 a known.abs-2.result) known.abs.ensures.value
+      ∙ ap (λ b. add binary32 (with_sign false known.clamp_unit-ux.result) b) known.abs-2.ensures.value
+      ∙ sym (add_abs_canon_l binary32 known.clamp_unit-ux.result (with_sign false known.clamp_unit-uy.result))
+      ∙ sym (add_abs_canon_r binary32 (with_sign false (canonicalize known.clamp_unit-ux.result)) known.clamp_unit-uy.result)
+      ∙ ap (λ u. add binary32 (with_sign false u) (with_sign false (canonicalize known.clamp_unit-uy.result))) hux
+      ∙ ap (λ v. add binary32 (with_sign false (canonicalize (oct_coord_u bx))) (with_sign false v)) huy
+      ∙ add_abs_canon_r binary32 (with_sign false (canonicalize (oct_coord_u bx))) (oct_coord_u by)
+      ∙ add_abs_canon_l binary32 (oct_coord_u bx) (with_sign false (oct_coord_u by)) in
+    let hvz : canonicalize known.sub32-vz.result ≡ oct_raw_z bx by =
+      known.sub32-vz.ensures.value ∙ sym (sub-canon-r binary32 oct_one32 known.add32.result) ∙ ap (sub binary32 oct_one32) hadd in
+    let hvxy : (canonicalize known.if-vz-lt0.value-field-0 ≡ canonicalize (oct_raw_x bx by))
+               × (canonicalize known.if-vz-lt0.value-field-1 ≡ canonicalize (oct_raw_y bx by)) =
+      elim known.if-vz-lt0.branch [
+        | inl way ↦
+            let hlt : lt (oct_raw_z bx by) zero32 ≡ true =
+              sym (ap (λ z. lt z zero32) hvz) ∙ lt_canon_l known.sub32-vz.result zero32 ∙ way.if-vz-lt0.is in
+            let hs1 : canonicalize way.sub32.result ≡ sub binary32 oct_one32 (with_sign false (oct_coord_u by)) =
+              way.sub32.ensures.value ∙ ap (sub binary32 oct_one32) way.abs-then-vz-lt0.ensures.value
+              ∙ sym (sub_abs_canon_r binary32 oct_one32 known.clamp_unit-uy.result)
+              ∙ ap (λ v. sub binary32 oct_one32 (with_sign false v)) huy
+              ∙ sub_abs_canon_r binary32 oct_one32 (oct_coord_u by) in
+            let hsgn1 : way.sign_not_zero.result ≡ oct_sign_not_zero (oct_coord_u bx) =
+              way.sign_not_zero.ensures.value ∙ sym (oct_sign_not_zero_canon known.clamp_unit-ux.result)
+              ∙ ap oct_sign_not_zero hux ∙ oct_sign_not_zero_canon (oct_coord_u bx) in
+            let hfx : canonicalize way.mul32-then-vz-lt0.result ≡ mul binary32 (sub binary32 oct_one32 (with_sign false (oct_coord_u by))) (oct_sign_not_zero (oct_coord_u bx)) =
+              way.mul32-then-vz-lt0.ensures.value ∙ sym (mul-canon-l binary32 way.sub32.result way.sign_not_zero.result)
+              ∙ ap (λ a. mul binary32 a way.sign_not_zero.result) hs1 ∙ ap (mul binary32 _) hsgn1 in
+            let hs2 : canonicalize way.sub32-then-vz-lt0.result ≡ sub binary32 oct_one32 (with_sign false (oct_coord_u bx)) =
+              way.sub32-then-vz-lt0.ensures.value ∙ ap (sub binary32 oct_one32) way.abs-then-vz-lt0-2.ensures.value
+              ∙ sym (sub_abs_canon_r binary32 oct_one32 known.clamp_unit-ux.result)
+              ∙ ap (λ u. sub binary32 oct_one32 (with_sign false u)) hux
+              ∙ sub_abs_canon_r binary32 oct_one32 (oct_coord_u bx) in
+            let hsgn2 : way.sign_not_zero-then-vz-lt0.result ≡ oct_sign_not_zero (oct_coord_u by) =
+              way.sign_not_zero-then-vz-lt0.ensures.value ∙ sym (oct_sign_not_zero_canon known.clamp_unit-uy.result)
+              ∙ ap oct_sign_not_zero huy ∙ oct_sign_not_zero_canon (oct_coord_u by) in
+            let hfy : canonicalize way.mul32-then-vz-lt0-2.result ≡ mul binary32 (sub binary32 oct_one32 (with_sign false (oct_coord_u bx))) (oct_sign_not_zero (oct_coord_u by)) =
+              way.mul32-then-vz-lt0-2.ensures.value ∙ sym (mul-canon-l binary32 way.sub32-then-vz-lt0.result way.sign_not_zero-then-vz-lt0.result)
+              ∙ ap (λ a. mul binary32 a way.sign_not_zero-then-vz-lt0.result) hs2 ∙ ap (mul binary32 _) hsgn2 in
+            ( grind_qf only (way.value-field-0-is, hlt, hfx, canon-idem way.mul32-then-vz-lt0.result)
+            , grind_qf only (way.value-field-1-is, hlt, hfy, canon-idem way.mul32-then-vz-lt0-2.result) )
+        | inr way ↦
+            let hlt : lt (oct_raw_z bx by) zero32 ≡ false =
+              sym (ap (λ z. lt z zero32) hvz) ∙ lt_canon_l known.sub32-vz.result zero32 ∙ way.if-vz-lt0.is in
+            ( grind_qf only (way.value-field-0-is, hlt, hux)
+            , grind_qf only (way.value-field-1-is, hlt, huy) )
+      ] in
+    let hsq : canonicalize known.add32-sq.result ≡ add binary32 (add binary32 (mul binary32 known.if-vz-lt0.value-field-0 known.if-vz-lt0.value-field-0) (mul binary32 known.if-vz-lt0.value-field-1 known.if-vz-lt0.value-field-1)) (mul binary32 known.sub32-vz.result known.sub32-vz.result) =
+      grind_qf only (known.add32-sq.ensures.value, known.add32-2.ensures.value, known.mul32-3.ensures.value, known.mul32-4.ensures.value, known.mul32-5.ensures.value,
+                     add-canon-l binary32 known.add32-2.result known.mul32-5.result,
+                     add-canon-r binary32 (canonicalize known.add32-2.result) known.mul32-5.result,
+                     add-canon-l binary32 known.mul32-3.result known.mul32-4.result,
+                     add-canon-r binary32 (canonicalize known.mul32-3.result) known.mul32-4.result) in
+    (oct_decode_finish bx by known.if-vz-lt0.value-field-0 known.if-vz-lt0.value-field-1 known.sub32-vz.result
+       known.add32-sq.result known.sqrt32_total-n.result known.div32-rcp_n.result
+       known.mul32-6.result known.mul32-7.result known.mul32-8.result
+       hvxy.0 hvxy.1 hvz hsq known.sqrt32_total-n.ensures.value known.div32-rcp_n.ensures.value
+       known.mul32-6.ensures.value known.mul32-7.ensures.value known.mul32-8.ensures.value).0
+
+pub oct_decode_one-returns-clause-ry {𝓁} : oct_decode_one-returns-clause-ry-goal {𝓁}
+oct_decode_one-returns-clause-ry known =
+    let bx = known.args.bx in
+    let by = known.args.by in
+    let hux : canonicalize known.clamp_unit-ux.result ≡ canonicalize (oct_coord_u bx) =
+      ap canonicalize known.clamp_unit-ux.ensures.value
+      ∙ sym (oct_clamp_unit_canon known.mul32.result)
+      ∙ ap (λ m. canonicalize (oct_clamp_unit m)) (known.mul32.ensures.value ∙ ap (λ a. mul binary32 a oct_rcp32767) known.i16_to_f32.ensures.value) in
+    let huy : canonicalize known.clamp_unit-uy.result ≡ canonicalize (oct_coord_u by) =
+      ap canonicalize known.clamp_unit-uy.ensures.value
+      ∙ sym (oct_clamp_unit_canon known.mul32-2.result)
+      ∙ ap (λ m. canonicalize (oct_clamp_unit m)) (known.mul32-2.ensures.value ∙ ap (λ a. mul binary32 a oct_rcp32767) known.i16_to_f32-2.ensures.value) in
+    let hadd : canonicalize known.add32.result ≡ add binary32 (with_sign false (oct_coord_u bx)) (with_sign false (oct_coord_u by)) =
+      known.add32.ensures.value
+      ∙ ap (λ a. add binary32 a known.abs-2.result) known.abs.ensures.value
+      ∙ ap (λ b. add binary32 (with_sign false known.clamp_unit-ux.result) b) known.abs-2.ensures.value
+      ∙ sym (add_abs_canon_l binary32 known.clamp_unit-ux.result (with_sign false known.clamp_unit-uy.result))
+      ∙ sym (add_abs_canon_r binary32 (with_sign false (canonicalize known.clamp_unit-ux.result)) known.clamp_unit-uy.result)
+      ∙ ap (λ u. add binary32 (with_sign false u) (with_sign false (canonicalize known.clamp_unit-uy.result))) hux
+      ∙ ap (λ v. add binary32 (with_sign false (canonicalize (oct_coord_u bx))) (with_sign false v)) huy
+      ∙ add_abs_canon_r binary32 (with_sign false (canonicalize (oct_coord_u bx))) (oct_coord_u by)
+      ∙ add_abs_canon_l binary32 (oct_coord_u bx) (with_sign false (oct_coord_u by)) in
+    let hvz : canonicalize known.sub32-vz.result ≡ oct_raw_z bx by =
+      known.sub32-vz.ensures.value ∙ sym (sub-canon-r binary32 oct_one32 known.add32.result) ∙ ap (sub binary32 oct_one32) hadd in
+    let hvxy : (canonicalize known.if-vz-lt0.value-field-0 ≡ canonicalize (oct_raw_x bx by))
+               × (canonicalize known.if-vz-lt0.value-field-1 ≡ canonicalize (oct_raw_y bx by)) =
+      elim known.if-vz-lt0.branch [
+        | inl way ↦
+            let hlt : lt (oct_raw_z bx by) zero32 ≡ true =
+              sym (ap (λ z. lt z zero32) hvz) ∙ lt_canon_l known.sub32-vz.result zero32 ∙ way.if-vz-lt0.is in
+            let hs1 : canonicalize way.sub32.result ≡ sub binary32 oct_one32 (with_sign false (oct_coord_u by)) =
+              way.sub32.ensures.value ∙ ap (sub binary32 oct_one32) way.abs-then-vz-lt0.ensures.value
+              ∙ sym (sub_abs_canon_r binary32 oct_one32 known.clamp_unit-uy.result)
+              ∙ ap (λ v. sub binary32 oct_one32 (with_sign false v)) huy
+              ∙ sub_abs_canon_r binary32 oct_one32 (oct_coord_u by) in
+            let hsgn1 : way.sign_not_zero.result ≡ oct_sign_not_zero (oct_coord_u bx) =
+              way.sign_not_zero.ensures.value ∙ sym (oct_sign_not_zero_canon known.clamp_unit-ux.result)
+              ∙ ap oct_sign_not_zero hux ∙ oct_sign_not_zero_canon (oct_coord_u bx) in
+            let hfx : canonicalize way.mul32-then-vz-lt0.result ≡ mul binary32 (sub binary32 oct_one32 (with_sign false (oct_coord_u by))) (oct_sign_not_zero (oct_coord_u bx)) =
+              way.mul32-then-vz-lt0.ensures.value ∙ sym (mul-canon-l binary32 way.sub32.result way.sign_not_zero.result)
+              ∙ ap (λ a. mul binary32 a way.sign_not_zero.result) hs1 ∙ ap (mul binary32 _) hsgn1 in
+            let hs2 : canonicalize way.sub32-then-vz-lt0.result ≡ sub binary32 oct_one32 (with_sign false (oct_coord_u bx)) =
+              way.sub32-then-vz-lt0.ensures.value ∙ ap (sub binary32 oct_one32) way.abs-then-vz-lt0-2.ensures.value
+              ∙ sym (sub_abs_canon_r binary32 oct_one32 known.clamp_unit-ux.result)
+              ∙ ap (λ u. sub binary32 oct_one32 (with_sign false u)) hux
+              ∙ sub_abs_canon_r binary32 oct_one32 (oct_coord_u bx) in
+            let hsgn2 : way.sign_not_zero-then-vz-lt0.result ≡ oct_sign_not_zero (oct_coord_u by) =
+              way.sign_not_zero-then-vz-lt0.ensures.value ∙ sym (oct_sign_not_zero_canon known.clamp_unit-uy.result)
+              ∙ ap oct_sign_not_zero huy ∙ oct_sign_not_zero_canon (oct_coord_u by) in
+            let hfy : canonicalize way.mul32-then-vz-lt0-2.result ≡ mul binary32 (sub binary32 oct_one32 (with_sign false (oct_coord_u bx))) (oct_sign_not_zero (oct_coord_u by)) =
+              way.mul32-then-vz-lt0-2.ensures.value ∙ sym (mul-canon-l binary32 way.sub32-then-vz-lt0.result way.sign_not_zero-then-vz-lt0.result)
+              ∙ ap (λ a. mul binary32 a way.sign_not_zero-then-vz-lt0.result) hs2 ∙ ap (mul binary32 _) hsgn2 in
+            ( grind_qf only (way.value-field-0-is, hlt, hfx, canon-idem way.mul32-then-vz-lt0.result)
+            , grind_qf only (way.value-field-1-is, hlt, hfy, canon-idem way.mul32-then-vz-lt0-2.result) )
+        | inr way ↦
+            let hlt : lt (oct_raw_z bx by) zero32 ≡ false =
+              sym (ap (λ z. lt z zero32) hvz) ∙ lt_canon_l known.sub32-vz.result zero32 ∙ way.if-vz-lt0.is in
+            ( grind_qf only (way.value-field-0-is, hlt, hux)
+            , grind_qf only (way.value-field-1-is, hlt, huy) )
+      ] in
+    let hsq : canonicalize known.add32-sq.result ≡ add binary32 (add binary32 (mul binary32 known.if-vz-lt0.value-field-0 known.if-vz-lt0.value-field-0) (mul binary32 known.if-vz-lt0.value-field-1 known.if-vz-lt0.value-field-1)) (mul binary32 known.sub32-vz.result known.sub32-vz.result) =
+      grind_qf only (known.add32-sq.ensures.value, known.add32-2.ensures.value, known.mul32-3.ensures.value, known.mul32-4.ensures.value, known.mul32-5.ensures.value,
+                     add-canon-l binary32 known.add32-2.result known.mul32-5.result,
+                     add-canon-r binary32 (canonicalize known.add32-2.result) known.mul32-5.result,
+                     add-canon-l binary32 known.mul32-3.result known.mul32-4.result,
+                     add-canon-r binary32 (canonicalize known.mul32-3.result) known.mul32-4.result) in
+    (oct_decode_finish bx by known.if-vz-lt0.value-field-0 known.if-vz-lt0.value-field-1 known.sub32-vz.result
+       known.add32-sq.result known.sqrt32_total-n.result known.div32-rcp_n.result
+       known.mul32-6.result known.mul32-7.result known.mul32-8.result
+       hvxy.0 hvxy.1 hvz hsq known.sqrt32_total-n.ensures.value known.div32-rcp_n.ensures.value
+       known.mul32-6.ensures.value known.mul32-7.ensures.value known.mul32-8.ensures.value).1
+
+pub oct_decode_one-returns-clause-rz {𝓁} : oct_decode_one-returns-clause-rz-goal {𝓁}
+oct_decode_one-returns-clause-rz known =
+    let bx = known.args.bx in
+    let by = known.args.by in
+    let hux : canonicalize known.clamp_unit-ux.result ≡ canonicalize (oct_coord_u bx) =
+      ap canonicalize known.clamp_unit-ux.ensures.value
+      ∙ sym (oct_clamp_unit_canon known.mul32.result)
+      ∙ ap (λ m. canonicalize (oct_clamp_unit m)) (known.mul32.ensures.value ∙ ap (λ a. mul binary32 a oct_rcp32767) known.i16_to_f32.ensures.value) in
+    let huy : canonicalize known.clamp_unit-uy.result ≡ canonicalize (oct_coord_u by) =
+      ap canonicalize known.clamp_unit-uy.ensures.value
+      ∙ sym (oct_clamp_unit_canon known.mul32-2.result)
+      ∙ ap (λ m. canonicalize (oct_clamp_unit m)) (known.mul32-2.ensures.value ∙ ap (λ a. mul binary32 a oct_rcp32767) known.i16_to_f32-2.ensures.value) in
+    let hadd : canonicalize known.add32.result ≡ add binary32 (with_sign false (oct_coord_u bx)) (with_sign false (oct_coord_u by)) =
+      known.add32.ensures.value
+      ∙ ap (λ a. add binary32 a known.abs-2.result) known.abs.ensures.value
+      ∙ ap (λ b. add binary32 (with_sign false known.clamp_unit-ux.result) b) known.abs-2.ensures.value
+      ∙ sym (add_abs_canon_l binary32 known.clamp_unit-ux.result (with_sign false known.clamp_unit-uy.result))
+      ∙ sym (add_abs_canon_r binary32 (with_sign false (canonicalize known.clamp_unit-ux.result)) known.clamp_unit-uy.result)
+      ∙ ap (λ u. add binary32 (with_sign false u) (with_sign false (canonicalize known.clamp_unit-uy.result))) hux
+      ∙ ap (λ v. add binary32 (with_sign false (canonicalize (oct_coord_u bx))) (with_sign false v)) huy
+      ∙ add_abs_canon_r binary32 (with_sign false (canonicalize (oct_coord_u bx))) (oct_coord_u by)
+      ∙ add_abs_canon_l binary32 (oct_coord_u bx) (with_sign false (oct_coord_u by)) in
+    let hvz : canonicalize known.sub32-vz.result ≡ oct_raw_z bx by =
+      known.sub32-vz.ensures.value ∙ sym (sub-canon-r binary32 oct_one32 known.add32.result) ∙ ap (sub binary32 oct_one32) hadd in
+    let hvxy : (canonicalize known.if-vz-lt0.value-field-0 ≡ canonicalize (oct_raw_x bx by))
+               × (canonicalize known.if-vz-lt0.value-field-1 ≡ canonicalize (oct_raw_y bx by)) =
+      elim known.if-vz-lt0.branch [
+        | inl way ↦
+            let hlt : lt (oct_raw_z bx by) zero32 ≡ true =
+              sym (ap (λ z. lt z zero32) hvz) ∙ lt_canon_l known.sub32-vz.result zero32 ∙ way.if-vz-lt0.is in
+            let hs1 : canonicalize way.sub32.result ≡ sub binary32 oct_one32 (with_sign false (oct_coord_u by)) =
+              way.sub32.ensures.value ∙ ap (sub binary32 oct_one32) way.abs-then-vz-lt0.ensures.value
+              ∙ sym (sub_abs_canon_r binary32 oct_one32 known.clamp_unit-uy.result)
+              ∙ ap (λ v. sub binary32 oct_one32 (with_sign false v)) huy
+              ∙ sub_abs_canon_r binary32 oct_one32 (oct_coord_u by) in
+            let hsgn1 : way.sign_not_zero.result ≡ oct_sign_not_zero (oct_coord_u bx) =
+              way.sign_not_zero.ensures.value ∙ sym (oct_sign_not_zero_canon known.clamp_unit-ux.result)
+              ∙ ap oct_sign_not_zero hux ∙ oct_sign_not_zero_canon (oct_coord_u bx) in
+            let hfx : canonicalize way.mul32-then-vz-lt0.result ≡ mul binary32 (sub binary32 oct_one32 (with_sign false (oct_coord_u by))) (oct_sign_not_zero (oct_coord_u bx)) =
+              way.mul32-then-vz-lt0.ensures.value ∙ sym (mul-canon-l binary32 way.sub32.result way.sign_not_zero.result)
+              ∙ ap (λ a. mul binary32 a way.sign_not_zero.result) hs1 ∙ ap (mul binary32 _) hsgn1 in
+            let hs2 : canonicalize way.sub32-then-vz-lt0.result ≡ sub binary32 oct_one32 (with_sign false (oct_coord_u bx)) =
+              way.sub32-then-vz-lt0.ensures.value ∙ ap (sub binary32 oct_one32) way.abs-then-vz-lt0-2.ensures.value
+              ∙ sym (sub_abs_canon_r binary32 oct_one32 known.clamp_unit-ux.result)
+              ∙ ap (λ u. sub binary32 oct_one32 (with_sign false u)) hux
+              ∙ sub_abs_canon_r binary32 oct_one32 (oct_coord_u bx) in
+            let hsgn2 : way.sign_not_zero-then-vz-lt0.result ≡ oct_sign_not_zero (oct_coord_u by) =
+              way.sign_not_zero-then-vz-lt0.ensures.value ∙ sym (oct_sign_not_zero_canon known.clamp_unit-uy.result)
+              ∙ ap oct_sign_not_zero huy ∙ oct_sign_not_zero_canon (oct_coord_u by) in
+            let hfy : canonicalize way.mul32-then-vz-lt0-2.result ≡ mul binary32 (sub binary32 oct_one32 (with_sign false (oct_coord_u bx))) (oct_sign_not_zero (oct_coord_u by)) =
+              way.mul32-then-vz-lt0-2.ensures.value ∙ sym (mul-canon-l binary32 way.sub32-then-vz-lt0.result way.sign_not_zero-then-vz-lt0.result)
+              ∙ ap (λ a. mul binary32 a way.sign_not_zero-then-vz-lt0.result) hs2 ∙ ap (mul binary32 _) hsgn2 in
+            ( grind_qf only (way.value-field-0-is, hlt, hfx, canon-idem way.mul32-then-vz-lt0.result)
+            , grind_qf only (way.value-field-1-is, hlt, hfy, canon-idem way.mul32-then-vz-lt0-2.result) )
+        | inr way ↦
+            let hlt : lt (oct_raw_z bx by) zero32 ≡ false =
+              sym (ap (λ z. lt z zero32) hvz) ∙ lt_canon_l known.sub32-vz.result zero32 ∙ way.if-vz-lt0.is in
+            ( grind_qf only (way.value-field-0-is, hlt, hux)
+            , grind_qf only (way.value-field-1-is, hlt, huy) )
+      ] in
+    let hsq : canonicalize known.add32-sq.result ≡ add binary32 (add binary32 (mul binary32 known.if-vz-lt0.value-field-0 known.if-vz-lt0.value-field-0) (mul binary32 known.if-vz-lt0.value-field-1 known.if-vz-lt0.value-field-1)) (mul binary32 known.sub32-vz.result known.sub32-vz.result) =
+      grind_qf only (known.add32-sq.ensures.value, known.add32-2.ensures.value, known.mul32-3.ensures.value, known.mul32-4.ensures.value, known.mul32-5.ensures.value,
+                     add-canon-l binary32 known.add32-2.result known.mul32-5.result,
+                     add-canon-r binary32 (canonicalize known.add32-2.result) known.mul32-5.result,
+                     add-canon-l binary32 known.mul32-3.result known.mul32-4.result,
+                     add-canon-r binary32 (canonicalize known.mul32-3.result) known.mul32-4.result) in
+    (oct_decode_finish bx by known.if-vz-lt0.value-field-0 known.if-vz-lt0.value-field-1 known.sub32-vz.result
+       known.add32-sq.result known.sqrt32_total-n.result known.div32-rcp_n.result
+       known.mul32-6.result known.mul32-7.result known.mul32-8.result
+       hvxy.0 hvxy.1 hvz hsq known.sqrt32_total-n.ensures.value known.div32-rcp_n.ensures.value
+       known.mul32-6.ensures.value known.mul32-7.ensures.value known.mul32-8.ensures.value).2
+
+pub oct_encode_one_base-returns-clause-rx {𝓁} : oct_encode_one_base-returns-clause-rx-goal {𝓁}
+oct_encode_one_base-returns-clause-rx known =
+    let vx = known.args.vx in
+    let vy = known.args.vy in
+    let vz = known.args.vz in
+    let hinv : canonicalize known.div32-inv_l1.result ≡ oct_inv_l1 vx vy vz =
+      grind_qf only
+        ( known.div32-inv_l1.ensures.value, known.add32-2.ensures.value, known.add32.ensures.value
+        , known.abs.ensures.value, known.abs-2.ensures.value, known.abs-3.ensures.value
+        , div-canon-r binary32 oct_one32 known.add32-2.result
+        , add-canon-l binary32 known.add32.result known.abs-3.result ) in
+    let hproj : (known.if-vz-le0.value-field-0 ≡ oct_proj_bx vx vy vz)
+                × (known.if-vz-le0.value-field-1 ≡ oct_proj_by vx vy vz) =
+      elim known.if-vz-le0.branch [
+        | inl way ↦
+            let hle = way.if-vz-le0.is in
+            let hm1 : canonicalize way.mul32.result ≡ mul binary32 vy (oct_inv_l1 vx vy vz) =
+              way.mul32.ensures.value ∙ sym (mul-canon-r binary32 vy known.div32-inv_l1.result) ∙ ap (mul binary32 vy) hinv in
+            let hs1 : canonicalize way.sub32.result ≡ sub binary32 oct_one32 (with_sign false (mul binary32 vy (oct_inv_l1 vx vy vz))) =
+              way.sub32.ensures.value ∙ ap (sub binary32 oct_one32) way.abs-then-vz-le0.ensures.value
+              ∙ sym (sub_abs_canon_r binary32 oct_one32 way.mul32.result)
+              ∙ ap (λ u. sub binary32 oct_one32 (with_sign false u)) hm1 in
+            let hpx : canonicalize way.mul32-px.result ≡ mul binary32 (sub binary32 oct_one32 (with_sign false (mul binary32 vy (oct_inv_l1 vx vy vz)))) (oct_sign_not_zero vx) =
+              way.mul32-px.ensures.value ∙ sym (mul-canon-l binary32 way.sub32.result way.sign_not_zero.result)
+              ∙ ap (λ a. mul binary32 a way.sign_not_zero.result) hs1 ∙ ap (mul binary32 _) way.sign_not_zero.ensures.value in
+            let hbx : known.if-vz-le0.value-field-0 ≡ oct_proj_bx vx vy vz =
+              way.value-field-0-is ∙ way.floor16.ensures.value
+              ∙ sym (oct_floor16_canon way.mul32-px.result) ∙ ap oct_floor16 hpx ∙ grind_qf only hle in
+            let hm2 : canonicalize way.mul32-then-vz-le0.result ≡ mul binary32 vx (oct_inv_l1 vx vy vz) =
+              way.mul32-then-vz-le0.ensures.value ∙ sym (mul-canon-r binary32 vx known.div32-inv_l1.result) ∙ ap (mul binary32 vx) hinv in
+            let hs2 : canonicalize way.sub32-then-vz-le0.result ≡ sub binary32 oct_one32 (with_sign false (mul binary32 vx (oct_inv_l1 vx vy vz))) =
+              way.sub32-then-vz-le0.ensures.value ∙ ap (sub binary32 oct_one32) way.abs-then-vz-le0-2.ensures.value
+              ∙ sym (sub_abs_canon_r binary32 oct_one32 way.mul32-then-vz-le0.result)
+              ∙ ap (λ u. sub binary32 oct_one32 (with_sign false u)) hm2 in
+            let hpy : canonicalize way.mul32-py.result ≡ mul binary32 (sub binary32 oct_one32 (with_sign false (mul binary32 vx (oct_inv_l1 vx vy vz)))) (oct_sign_not_zero vy) =
+              way.mul32-py.ensures.value ∙ sym (mul-canon-l binary32 way.sub32-then-vz-le0.result way.sign_not_zero-then-vz-le0.result)
+              ∙ ap (λ a. mul binary32 a way.sign_not_zero-then-vz-le0.result) hs2 ∙ ap (mul binary32 _) way.sign_not_zero-then-vz-le0.ensures.value in
+            let hby : known.if-vz-le0.value-field-1 ≡ oct_proj_by vx vy vz =
+              way.value-field-1-is ∙ way.floor16-then-vz-le0.ensures.value
+              ∙ sym (oct_floor16_canon way.mul32-py.result) ∙ ap oct_floor16 hpy ∙ grind_qf only hle in
+            (hbx, hby)
+        | inr way ↦
+            let hle = way.if-vz-le0.is in
+            let hpx : canonicalize way.mul32-else-vz-le0.result ≡ mul binary32 vx (oct_inv_l1 vx vy vz) =
+              way.mul32-else-vz-le0.ensures.value ∙ sym (mul-canon-r binary32 vx known.div32-inv_l1.result) ∙ ap (mul binary32 vx) hinv in
+            let hpy : canonicalize way.mul32-else-vz-le0-2.result ≡ mul binary32 vy (oct_inv_l1 vx vy vz) =
+              way.mul32-else-vz-le0-2.ensures.value ∙ sym (mul-canon-r binary32 vy known.div32-inv_l1.result) ∙ ap (mul binary32 vy) hinv in
+            let hbx : known.if-vz-le0.value-field-0 ≡ oct_proj_bx vx vy vz =
+              way.value-field-0-is ∙ way.floor16-else-vz-le0.ensures.value
+              ∙ sym (oct_floor16_canon way.mul32-else-vz-le0.result) ∙ ap oct_floor16 hpx ∙ grind_qf only hle in
+            let hby : known.if-vz-le0.value-field-1 ≡ oct_proj_by vx vy vz =
+              way.value-field-1-is ∙ way.floor16-else-vz-le0-2.ensures.value
+              ∙ sym (oct_floor16_canon way.mul32-else-vz-le0-2.result) ∙ ap oct_floor16 hpy ∙ grind_qf only hle in
+            (hbx, hby)
+      ] in
+    let bx0 = oct_proj_bx vx vy vz in
+    let by0 = oct_proj_by vx vy vz in
+    let bx1 = oct_wrap_inc16 bx0 in
+    let by1 = oct_wrap_inc16 by0 in
+    let hbx1 : known.wrapping_add-bx1.result ≡ bx1 =
+      known.wrapping_add-bx1.ensures.value ∙ ap oct_wrap_inc16 hproj.0 in
+    let hby1 : known.wrapping_add-by1.result ≡ by1 =
+      known.wrapping_add-by1.ensures.value ∙ ap oct_wrap_inc16 hproj.1 in
+    let he0 : canonicalize (canonicalize known.oct_cand_err_scalar-e0.result) ≡ canonicalize (oct_cand_err vx vy vz bx0 by0) =
+      canon-idem _ ∙ known.oct_cand_err_scalar-e0.ensures.value
+      ∙ ap (λ x. canonicalize (oct_cand_err vx vy vz x known.if-vz-le0.value-field-1)) hproj.0
+      ∙ ap (λ y. canonicalize (oct_cand_err vx vy vz bx0 y)) hproj.1 in
+    let he1 : canonicalize (canonicalize known.oct_cand_err_scalar-e1.result) ≡ canonicalize (oct_cand_err vx vy vz bx0 by1) =
+      canon-idem _ ∙ known.oct_cand_err_scalar-e1.ensures.value
+      ∙ ap (λ x. canonicalize (oct_cand_err vx vy vz x known.wrapping_add-by1.result)) hproj.0
+      ∙ ap (λ y. canonicalize (oct_cand_err vx vy vz bx0 y)) hby1 in
+    let he2 : canonicalize (canonicalize known.oct_cand_err_scalar-e2.result) ≡ canonicalize (oct_cand_err vx vy vz bx1 by0) =
+      canon-idem _ ∙ known.oct_cand_err_scalar-e2.ensures.value
+      ∙ ap (λ x. canonicalize (oct_cand_err vx vy vz x known.if-vz-le0.value-field-1)) hbx1
+      ∙ ap (λ y. canonicalize (oct_cand_err vx vy vz bx1 y)) hproj.1 in
+    let he3 : canonicalize (canonicalize known.oct_cand_err_scalar-e3.result) ≡ canonicalize (oct_cand_err vx vy vz bx1 by1) =
+      canon-idem _ ∙ known.oct_cand_err_scalar-e3.ensures.value
+      ∙ ap (λ x. canonicalize (oct_cand_err vx vy vz x known.wrapping_add-by1.result)) hbx1
+      ∙ ap (λ y. canonicalize (oct_cand_err vx vy vz bx1 y)) hby1 in
+    let htag : known.oct_argmax4_seq_rt-tag.result ≡ oct_argmax4_seq (oct_cand_err vx vy vz bx0 by0) (oct_cand_err vx vy vz bx0 by1) (oct_cand_err vx vy vz bx1 by0) (oct_cand_err vx vy vz bx1 by1) =
+      known.oct_argmax4_seq_rt-tag.ensures.value
+      ∙ oct_argmax4_seq_congr
+          (canonicalize known.oct_cand_err_scalar-e0.result)
+          (canonicalize known.oct_cand_err_scalar-e1.result)
+          (canonicalize known.oct_cand_err_scalar-e2.result)
+          (canonicalize known.oct_cand_err_scalar-e3.result)
+          (oct_cand_err vx vy vz bx0 by0)
+          (oct_cand_err vx vy vz bx0 by1)
+          (oct_cand_err vx vy vz bx1 by0)
+          (oct_cand_err vx vy vz bx1 by1)
+          he0 he1 he2 he3 in
+    elim known.if-tag-eq1.branch [
+      | inl w1 ↦
+          let ht1 = sym htag ∙ w1.if-tag-eq1.is in
+          grind_qf only (w1.value-is, hproj.0, ht1)
+      | inr w1 ↦ elim w1.if-tag-eq2.branch [
+          | inl w2 ↦
+              let ht2 = sym htag ∙ w2.if-tag-eq2.is in
+              grind_qf only (w1.value-is, w2.value-is, hproj.0, ht2)
+          | inr w2 ↦ elim w2.if-tag-eq3.branch [
+              | inl w3 ↦
+                  let ht3 = sym htag ∙ w3.if-tag-eq3.is in
+                  grind_qf only (w1.value-is, w2.value-is, w3.value-is, hbx1, ht3)
+              | inr w3 ↦ elim w3.if-tag-eq4.branch [
+                  | inl w4 ↦
+                      let ht4 = sym htag ∙ w4.if-tag-eq4.is in
+                      grind_qf only (w1.value-is, w2.value-is, w3.value-is, w4.value-is, hbx1, ht4)
+                  | inr w4 ↦
+                      grind (w1.value-is, w2.value-is, w3.value-is, w4.value-is, w1.if-tag-eq1.is, w2.if-tag-eq2.is, w3.if-tag-eq3.is, w4.if-tag-eq4.is, htag)
+                ]
+            ]
+        ]
+    ]
+
+pub oct_encode_one_base-returns-clause-ry {𝓁} : oct_encode_one_base-returns-clause-ry-goal {𝓁}
+oct_encode_one_base-returns-clause-ry known =
+    let vx = known.args.vx in
+    let vy = known.args.vy in
+    let vz = known.args.vz in
+    let hinv : canonicalize known.div32-inv_l1.result ≡ oct_inv_l1 vx vy vz =
+      grind_qf only
+        ( known.div32-inv_l1.ensures.value, known.add32-2.ensures.value, known.add32.ensures.value
+        , known.abs.ensures.value, known.abs-2.ensures.value, known.abs-3.ensures.value
+        , div-canon-r binary32 oct_one32 known.add32-2.result
+        , add-canon-l binary32 known.add32.result known.abs-3.result ) in
+    let hproj : (known.if-vz-le0.value-field-0 ≡ oct_proj_bx vx vy vz)
+                × (known.if-vz-le0.value-field-1 ≡ oct_proj_by vx vy vz) =
+      elim known.if-vz-le0.branch [
+        | inl way ↦
+            let hle = way.if-vz-le0.is in
+            let hm1 : canonicalize way.mul32.result ≡ mul binary32 vy (oct_inv_l1 vx vy vz) =
+              way.mul32.ensures.value ∙ sym (mul-canon-r binary32 vy known.div32-inv_l1.result) ∙ ap (mul binary32 vy) hinv in
+            let hs1 : canonicalize way.sub32.result ≡ sub binary32 oct_one32 (with_sign false (mul binary32 vy (oct_inv_l1 vx vy vz))) =
+              way.sub32.ensures.value ∙ ap (sub binary32 oct_one32) way.abs-then-vz-le0.ensures.value
+              ∙ sym (sub_abs_canon_r binary32 oct_one32 way.mul32.result)
+              ∙ ap (λ u. sub binary32 oct_one32 (with_sign false u)) hm1 in
+            let hpx : canonicalize way.mul32-px.result ≡ mul binary32 (sub binary32 oct_one32 (with_sign false (mul binary32 vy (oct_inv_l1 vx vy vz)))) (oct_sign_not_zero vx) =
+              way.mul32-px.ensures.value ∙ sym (mul-canon-l binary32 way.sub32.result way.sign_not_zero.result)
+              ∙ ap (λ a. mul binary32 a way.sign_not_zero.result) hs1 ∙ ap (mul binary32 _) way.sign_not_zero.ensures.value in
+            let hbx : known.if-vz-le0.value-field-0 ≡ oct_proj_bx vx vy vz =
+              way.value-field-0-is ∙ way.floor16.ensures.value
+              ∙ sym (oct_floor16_canon way.mul32-px.result) ∙ ap oct_floor16 hpx ∙ grind_qf only hle in
+            let hm2 : canonicalize way.mul32-then-vz-le0.result ≡ mul binary32 vx (oct_inv_l1 vx vy vz) =
+              way.mul32-then-vz-le0.ensures.value ∙ sym (mul-canon-r binary32 vx known.div32-inv_l1.result) ∙ ap (mul binary32 vx) hinv in
+            let hs2 : canonicalize way.sub32-then-vz-le0.result ≡ sub binary32 oct_one32 (with_sign false (mul binary32 vx (oct_inv_l1 vx vy vz))) =
+              way.sub32-then-vz-le0.ensures.value ∙ ap (sub binary32 oct_one32) way.abs-then-vz-le0-2.ensures.value
+              ∙ sym (sub_abs_canon_r binary32 oct_one32 way.mul32-then-vz-le0.result)
+              ∙ ap (λ u. sub binary32 oct_one32 (with_sign false u)) hm2 in
+            let hpy : canonicalize way.mul32-py.result ≡ mul binary32 (sub binary32 oct_one32 (with_sign false (mul binary32 vx (oct_inv_l1 vx vy vz)))) (oct_sign_not_zero vy) =
+              way.mul32-py.ensures.value ∙ sym (mul-canon-l binary32 way.sub32-then-vz-le0.result way.sign_not_zero-then-vz-le0.result)
+              ∙ ap (λ a. mul binary32 a way.sign_not_zero-then-vz-le0.result) hs2 ∙ ap (mul binary32 _) way.sign_not_zero-then-vz-le0.ensures.value in
+            let hby : known.if-vz-le0.value-field-1 ≡ oct_proj_by vx vy vz =
+              way.value-field-1-is ∙ way.floor16-then-vz-le0.ensures.value
+              ∙ sym (oct_floor16_canon way.mul32-py.result) ∙ ap oct_floor16 hpy ∙ grind_qf only hle in
+            (hbx, hby)
+        | inr way ↦
+            let hle = way.if-vz-le0.is in
+            let hpx : canonicalize way.mul32-else-vz-le0.result ≡ mul binary32 vx (oct_inv_l1 vx vy vz) =
+              way.mul32-else-vz-le0.ensures.value ∙ sym (mul-canon-r binary32 vx known.div32-inv_l1.result) ∙ ap (mul binary32 vx) hinv in
+            let hpy : canonicalize way.mul32-else-vz-le0-2.result ≡ mul binary32 vy (oct_inv_l1 vx vy vz) =
+              way.mul32-else-vz-le0-2.ensures.value ∙ sym (mul-canon-r binary32 vy known.div32-inv_l1.result) ∙ ap (mul binary32 vy) hinv in
+            let hbx : known.if-vz-le0.value-field-0 ≡ oct_proj_bx vx vy vz =
+              way.value-field-0-is ∙ way.floor16-else-vz-le0.ensures.value
+              ∙ sym (oct_floor16_canon way.mul32-else-vz-le0.result) ∙ ap oct_floor16 hpx ∙ grind_qf only hle in
+            let hby : known.if-vz-le0.value-field-1 ≡ oct_proj_by vx vy vz =
+              way.value-field-1-is ∙ way.floor16-else-vz-le0-2.ensures.value
+              ∙ sym (oct_floor16_canon way.mul32-else-vz-le0-2.result) ∙ ap oct_floor16 hpy ∙ grind_qf only hle in
+            (hbx, hby)
+      ] in
+    let bx0 = oct_proj_bx vx vy vz in
+    let by0 = oct_proj_by vx vy vz in
+    let bx1 = oct_wrap_inc16 bx0 in
+    let by1 = oct_wrap_inc16 by0 in
+    let hbx1 : known.wrapping_add-bx1.result ≡ bx1 =
+      known.wrapping_add-bx1.ensures.value ∙ ap oct_wrap_inc16 hproj.0 in
+    let hby1 : known.wrapping_add-by1.result ≡ by1 =
+      known.wrapping_add-by1.ensures.value ∙ ap oct_wrap_inc16 hproj.1 in
+    let he0 : canonicalize (canonicalize known.oct_cand_err_scalar-e0.result) ≡ canonicalize (oct_cand_err vx vy vz bx0 by0) =
+      canon-idem _ ∙ known.oct_cand_err_scalar-e0.ensures.value
+      ∙ ap (λ x. canonicalize (oct_cand_err vx vy vz x known.if-vz-le0.value-field-1)) hproj.0
+      ∙ ap (λ y. canonicalize (oct_cand_err vx vy vz bx0 y)) hproj.1 in
+    let he1 : canonicalize (canonicalize known.oct_cand_err_scalar-e1.result) ≡ canonicalize (oct_cand_err vx vy vz bx0 by1) =
+      canon-idem _ ∙ known.oct_cand_err_scalar-e1.ensures.value
+      ∙ ap (λ x. canonicalize (oct_cand_err vx vy vz x known.wrapping_add-by1.result)) hproj.0
+      ∙ ap (λ y. canonicalize (oct_cand_err vx vy vz bx0 y)) hby1 in
+    let he2 : canonicalize (canonicalize known.oct_cand_err_scalar-e2.result) ≡ canonicalize (oct_cand_err vx vy vz bx1 by0) =
+      canon-idem _ ∙ known.oct_cand_err_scalar-e2.ensures.value
+      ∙ ap (λ x. canonicalize (oct_cand_err vx vy vz x known.if-vz-le0.value-field-1)) hbx1
+      ∙ ap (λ y. canonicalize (oct_cand_err vx vy vz bx1 y)) hproj.1 in
+    let he3 : canonicalize (canonicalize known.oct_cand_err_scalar-e3.result) ≡ canonicalize (oct_cand_err vx vy vz bx1 by1) =
+      canon-idem _ ∙ known.oct_cand_err_scalar-e3.ensures.value
+      ∙ ap (λ x. canonicalize (oct_cand_err vx vy vz x known.wrapping_add-by1.result)) hbx1
+      ∙ ap (λ y. canonicalize (oct_cand_err vx vy vz bx1 y)) hby1 in
+    let htag : known.oct_argmax4_seq_rt-tag.result ≡ oct_argmax4_seq (oct_cand_err vx vy vz bx0 by0) (oct_cand_err vx vy vz bx0 by1) (oct_cand_err vx vy vz bx1 by0) (oct_cand_err vx vy vz bx1 by1) =
+      known.oct_argmax4_seq_rt-tag.ensures.value
+      ∙ oct_argmax4_seq_congr
+          (canonicalize known.oct_cand_err_scalar-e0.result)
+          (canonicalize known.oct_cand_err_scalar-e1.result)
+          (canonicalize known.oct_cand_err_scalar-e2.result)
+          (canonicalize known.oct_cand_err_scalar-e3.result)
+          (oct_cand_err vx vy vz bx0 by0)
+          (oct_cand_err vx vy vz bx0 by1)
+          (oct_cand_err vx vy vz bx1 by0)
+          (oct_cand_err vx vy vz bx1 by1)
+          he0 he1 he2 he3 in
+    elim known.if-tag-eq1.branch [
+      | inl w1 ↦
+          let ht1 = sym htag ∙ w1.if-tag-eq1.is in
+          grind_qf only (w1.value-is, hproj.1, ht1)
+      | inr w1 ↦ elim w1.if-tag-eq2.branch [
+          | inl w2 ↦
+              let ht2 = sym htag ∙ w2.if-tag-eq2.is in
+              grind_qf only (w1.value-is, w2.value-is, hby1, ht2)
+          | inr w2 ↦ elim w2.if-tag-eq3.branch [
+              | inl w3 ↦
+                  let ht3 = sym htag ∙ w3.if-tag-eq3.is in
+                  grind_qf only (w1.value-is, w2.value-is, w3.value-is, hproj.1, ht3)
+              | inr w3 ↦ elim w3.if-tag-eq4.branch [
+                  | inl w4 ↦
+                      let ht4 = sym htag ∙ w4.if-tag-eq4.is in
+                      grind_qf only (w1.value-is, w2.value-is, w3.value-is, w4.value-is, hby1, ht4)
+                  | inr w4 ↦
+                      grind (w1.value-is, w2.value-is, w3.value-is, w4.value-is, w1.if-tag-eq1.is, w2.if-tag-eq2.is, w3.if-tag-eq3.is, w4.if-tag-eq4.is, htag)
+                ]
+            ]
+        ]
+    ]
+
+pub oct_decode_batch_base-dec-preserved {𝓁} : oct_decode_batch_base-dec-preserved-goal {𝓁}
+oct_decode_batch_base-dec-preserved known =
+    ( omega
+    , grind only (lengths, known.dec.invariant)
+    , λ k hk.
+        let cases : (k < known.dec.i) ⊎ (k ≡ known.dec.i) = omega only (hk, known.i.is) in
+        elim cases [
+          | inl lt_i ↦
+              let prev = known.dec.invariant.2 k lt_i in
+              grind (elements, known.off.is, lt_i, prev)
+          | inr eq_i ↦
+              grind (elements, get_elem?-eq-get_or, known.off.is, eq_i,
+                     known.element-src.is, known.element-src-2.is,
+                     known.oct_decode_one-x.ensures.rx,
+                     known.oct_decode_one-x.ensures.ry,
+                     known.oct_decode_one-x.ensures.rz)
+        ] )

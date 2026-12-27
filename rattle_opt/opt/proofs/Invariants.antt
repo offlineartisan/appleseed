@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.appleseed_opt.crate.given use oct_decode_batch_opt-given, oct_encode_batch_opt-given
+from Rattle.appleseed_opt.specs use
+    clane_f32, lane_f32, lane_z, oct_decode_x, oct_decode_y, oct_decode_z, oct_encode_bx,
+    oct_encode_by
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub oct_decode_batch_opt {𝓁} : oct_decode_batch_opt-given {𝓁, _}
+oct_decode_batch_opt = record {
+  dec_main = λ now.
+    (now.i ≤ now.n)
+    × (length now.dst.old ≡ now.n * 3)
+    × ((k : ℕ) → k < now.i →
+        (clane_f32 now.dst.old (k * 3)
+            ≡ oct_decode_x (lane_z now.src.now (k * 2)) (lane_z now.src.now (k * 2 + 1)))
+        × (clane_f32 now.dst.old (k * 3 + 1)
+            ≡ oct_decode_y (lane_z now.src.now (k * 2)) (lane_z now.src.now (k * 2 + 1)))
+        × (clane_f32 now.dst.old (k * 3 + 2)
+            ≡ oct_decode_z (lane_z now.src.now (k * 2)) (lane_z now.src.now (k * 2 + 1))));
+  dec_main-measure = λ now. now.n - now.i;
+  dec_scatter = λ now.
+    (now.l ≤ 8)
+    × (length now.dst.old ≡ now.n * 3)
+    × ((k : ℕ) → k < now.i + now.l →
+        (clane_f32 now.dst.old (k * 3)
+            ≡ oct_decode_x (lane_z now.src.now (k * 2)) (lane_z now.src.now (k * 2 + 1)))
+        × (clane_f32 now.dst.old (k * 3 + 1)
+            ≡ oct_decode_y (lane_z now.src.now (k * 2)) (lane_z now.src.now (k * 2 + 1)))
+        × (clane_f32 now.dst.old (k * 3 + 2)
+            ≡ oct_decode_z (lane_z now.src.now (k * 2)) (lane_z now.src.now (k * 2 + 1))));
+  dec_scatter-measure = λ now. 8 - now.l;
+  dec_tail = λ now.
+    (now.i ≤ now.n)
+    × (length now.dst.old ≡ now.n * 3)
+    × ((k : ℕ) → k < now.i →
+        (clane_f32 now.dst.old (k * 3)
+            ≡ oct_decode_x (lane_z now.src.now (k * 2)) (lane_z now.src.now (k * 2 + 1)))
+        × (clane_f32 now.dst.old (k * 3 + 1)
+            ≡ oct_decode_y (lane_z now.src.now (k * 2)) (lane_z now.src.now (k * 2 + 1)))
+        × (clane_f32 now.dst.old (k * 3 + 2)
+            ≡ oct_decode_z (lane_z now.src.now (k * 2)) (lane_z now.src.now (k * 2 + 1))));
+  dec_tail-measure = λ now. now.n - now.i;
+}
+
+abbrev pub oct_encode_batch_opt {𝓁} : oct_encode_batch_opt-given {𝓁, _}
+oct_encode_batch_opt = record {
+  enc_opt = λ now.
+    (now.i ≤ now.n)
+    × (length now.dst.old ≡ now.n * 2)
+    × ((k : ℕ) → k < now.i →
+        (lane_z now.dst.old (k * 2)
+            ≡ oct_encode_bx
+                (lane_f32 now.src.now (k * 3))
+                (lane_f32 now.src.now (k * 3 + 1))
+                (lane_f32 now.src.now (k * 3 + 2)))
+        × (lane_z now.dst.old (k * 2 + 1)
+            ≡ oct_encode_by
+                (lane_f32 now.src.now (k * 3))
+                (lane_f32 now.src.now (k * 3 + 1))
+                (lane_f32 now.src.now (k * 3 + 2))));
+  enc_opt-measure = λ now. now.n - now.i;
+}

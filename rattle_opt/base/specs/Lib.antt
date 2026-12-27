@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: MIT
+pub mod Oct
+
+pub from Rattle.appleseed_base.specs.Oct use
+    clane_f32, lane_f32, lane_z, oct_argmax4_seq, oct_argmax4_tree, oct_cand_err, oct_clamp_unit,
+    oct_coord_u, oct_decode_x, oct_decode_y, oct_decode_z, oct_encode_bx, oct_encode_by,
+    oct_floor16, oct_gate, oct_inv_l1, oct_neg_one32, oct_one32, oct_pick_bx, oct_pick_by,
+    oct_proj_bx, oct_proj_by, oct_raw_x, oct_raw_y, oct_raw_z, oct_rcp32767, oct_rcp_norm,
+    oct_scale32767, oct_sign_not_zero, oct_win, oct_wrap_inc16, zero32

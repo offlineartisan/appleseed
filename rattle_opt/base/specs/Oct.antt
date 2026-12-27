@@ -1,0 +1,187 @@
+-- SPDX-License-Identifier: MIT
+-- Exact IEEE-754 binary32 & int16 specifications for appleseed's
+-- `foundation::CompressedUnitVector` octahedral encoder and decoder.
+-- Reuses `@rattle_dsp_proofs//dsp_core` lane specs with zero duplication.
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Int use wrapped
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed
+from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32, lane_z, zero32
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub, to_whole, toward_negative
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use le, lt
+from RattleIeee.Convert use of_int
+from RattleIeee.Float use Float, binary32, with_sign
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌
+from native.Bool use eqb
+from std.Bool use cond, false
+from std.Path use ◌≡◌
+
+pub from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32, lane_z, zero32
+
+-- Exact IEEE-754 binary32 constants matching `compressedunitvector.h`.
+abbrev pub oct_one32 : Float
+oct_one32 = of_bits binary32 0x3f800000 -- 1.0f
+
+abbrev pub oct_neg_one32 : Float
+oct_neg_one32 = of_bits binary32 0xbf800000 -- -1.0f
+
+abbrev pub oct_scale32767 : Float
+oct_scale32767 = of_bits binary32 0x46fffe00 -- 32767.0f
+
+abbrev pub oct_rcp32767 : Float
+oct_rcp32767 = of_bits binary32 0x38000100 -- 1.0f / 32767.0f
+
+-- `sign_not_zero(v) = v < 0.0f ? -1.0f : 1.0f`
+abbrev pub oct_sign_not_zero : Float → Float
+oct_sign_not_zero v = cond (lt v zero32) oct_neg_one32 oct_one32
+
+-- `clamp(x, -1.0f, 1.0f) = x < -1.0f ? -1.0f : (x > 1.0f ? 1.0f : x)`
+abbrev pub oct_clamp_unit : Float → Float
+oct_clamp_unit x = cond (lt x oct_neg_one32) oct_neg_one32 (cond (lt oct_one32 x) oct_one32 x)
+
+-- `floor16(f) = static_cast<int16_t>(std::floor(clamp(f, -1.0f, 1.0f) * 32767.0f))`
+abbrev pub oct_floor16 : Float → ℤ
+oct_floor16 f = float_as_signed 16 (to_whole toward_negative binary32 (mul binary32 (oct_clamp_unit f) oct_scale32767))
+
+-- `static_cast<int16_t>(static_cast<unsigned int>(b) + 1u)` = 16-bit signed wrap.
+abbrev pub oct_wrap_inc16 : ℤ → ℤ
+oct_wrap_inc16 b = wrapped 16 (b +ℤ pos 1)
+
+-- ============================================================================
+-- 1. Octahedral decode (`oct_decode`)
+-- ============================================================================
+
+abbrev pub oct_coord_u : ℤ → Float
+oct_coord_u b = oct_clamp_unit (mul binary32 (of_int binary32 b) oct_rcp32767)
+
+abbrev pub oct_raw_z : ℤ → ℤ → Float
+oct_raw_z bx by =
+    sub binary32 oct_one32
+        (add binary32 (with_sign false (oct_coord_u bx)) (with_sign false (oct_coord_u by)))
+
+abbrev pub oct_raw_x : ℤ → ℤ → Float
+oct_raw_x bx by =
+    let ux = oct_coord_u bx in
+    let uy = oct_coord_u by in
+    cond (lt (oct_raw_z bx by) zero32)
+        (mul binary32 (sub binary32 oct_one32 (with_sign false uy)) (oct_sign_not_zero ux))
+        ux
+
+abbrev pub oct_raw_y : ℤ → ℤ → Float
+oct_raw_y bx by =
+    let ux = oct_coord_u bx in
+    let uy = oct_coord_u by in
+    cond (lt (oct_raw_z bx by) zero32)
+        (mul binary32 (sub binary32 oct_one32 (with_sign false ux)) (oct_sign_not_zero uy))
+        uy
+
+abbrev pub oct_rcp_norm : ℤ → ℤ → Float
+oct_rcp_norm bx by =
+    let dx = oct_raw_x bx by in
+    let dy = oct_raw_y bx by in
+    let dz = oct_raw_z bx by in
+    div binary32 oct_one32
+        (sqrt binary32 (add binary32 (add binary32 (mul binary32 dx dx) (mul binary32 dy dy)) (mul binary32 dz dz)))
+
+abbrev pub oct_decode_x : ℤ → ℤ → Float
+oct_decode_x bx by = mul binary32 (oct_raw_x bx by) (oct_rcp_norm bx by)
+
+abbrev pub oct_decode_y : ℤ → ℤ → Float
+oct_decode_y bx by = mul binary32 (oct_raw_y bx by) (oct_rcp_norm bx by)
+
+abbrev pub oct_decode_z : ℤ → ℤ → Float
+oct_decode_z bx by = mul binary32 (oct_raw_z bx by) (oct_rcp_norm bx by)
+
+-- ============================================================================
+-- 2. Octahedral encode (`CompressedUnitVector`)
+-- ============================================================================
+
+abbrev pub oct_inv_l1 : Float → Float → Float → Float
+oct_inv_l1 vx vy vz =
+    div binary32 oct_one32
+        (add binary32 (add binary32 (with_sign false vx) (with_sign false vy)) (with_sign false vz))
+
+abbrev pub oct_proj_bx : Float → Float → Float → ℤ
+oct_proj_bx vx vy vz =
+    let inv = oct_inv_l1 vx vy vz in
+    let px = cond (le vz zero32)
+        (mul binary32 (sub binary32 oct_one32 (with_sign false (mul binary32 vy inv))) (oct_sign_not_zero vx))
+        (mul binary32 vx inv) in
+    oct_floor16 px
+
+abbrev pub oct_proj_by : Float → Float → Float → ℤ
+oct_proj_by vx vy vz =
+    let inv = oct_inv_l1 vx vy vz in
+    let py = cond (le vz zero32)
+        (mul binary32 (sub binary32 oct_one32 (with_sign false (mul binary32 vx inv))) (oct_sign_not_zero vy))
+        (mul binary32 vy inv) in
+    oct_floor16 py
+
+abbrev pub oct_cand_err : Float → Float → Float → ℤ → ℤ → Float
+oct_cand_err vx vy vz bx by =
+    with_sign false
+        (add binary32
+            (add binary32 (mul binary32 vx (oct_decode_x bx by)) (mul binary32 vy (oct_decode_y bx by)))
+            (mul binary32 vz (oct_decode_z bx by)))
+
+-- Winner selection under strict `>` (`e > best`), returning tag in {0, 1, 2, 3, 4}:
+--   0 = none (> 0.0f not met -> (0, 0)), 1 = (bx0, by0), 2 = (bx0, by1), 3 = (bx1, by0), 4 = (bx1, by1).
+abbrev pub oct_win : (Float × ℕ) → (Float × ℕ) → Float × ℕ
+oct_win a b = cond (lt a.0 b.0) b a
+
+abbrev pub oct_gate : Float → ℕ → Float × ℕ
+oct_gate e tag = cond (lt zero32 e) (e, tag) (zero32, 0)
+
+abbrev pub oct_argmax4_seq : Float → Float → Float → Float → ℕ
+oct_argmax4_seq e0 e1 e2 e3 =
+    let s1 = oct_win (zero32, 0) (e0, 1) in
+    let s2 = oct_win s1 (e1, 2) in
+    let s3 = oct_win s2 (e2, 3) in
+    (oct_win s3 (e3, 4)).1
+
+abbrev pub oct_argmax4_tree : Float → Float → Float → Float → ℕ
+oct_argmax4_tree e0 e1 e2 e3 =
+    let g0 = oct_gate e0 1 in
+    let g1 = oct_gate e1 2 in
+    let g2 = oct_gate e2 3 in
+    let g3 = oct_gate e3 4 in
+    (oct_win (oct_win g0 g1) (oct_win g2 g3)).1
+
+abbrev pub oct_pick_bx : ℤ → ℤ → ℕ → ℤ
+oct_pick_bx bx0 bx1 tag =
+    cond (eqb tag 1) bx0
+        (cond (eqb tag 2) bx0
+            (cond (eqb tag 3) bx1
+                (cond (eqb tag 4) bx1 (pos 0))))
+
+abbrev pub oct_pick_by : ℤ → ℤ → ℕ → ℤ
+oct_pick_by by0 by1 tag =
+    cond (eqb tag 1) by0
+        (cond (eqb tag 2) by1
+            (cond (eqb tag 3) by0
+                (cond (eqb tag 4) by1 (pos 0))))
+
+abbrev pub oct_encode_bx : Float → Float → Float → ℤ
+oct_encode_bx vx vy vz =
+    let bx0 = oct_proj_bx vx vy vz in
+    let by0 = oct_proj_by vx vy vz in
+    let bx1 = oct_wrap_inc16 bx0 in
+    let by1 = oct_wrap_inc16 by0 in
+    let e0 = oct_cand_err vx vy vz bx0 by0 in
+    let e1 = oct_cand_err vx vy vz bx0 by1 in
+    let e2 = oct_cand_err vx vy vz bx1 by0 in
+    let e3 = oct_cand_err vx vy vz bx1 by1 in
+    oct_pick_bx bx0 bx1 (oct_argmax4_seq e0 e1 e2 e3)
+
+abbrev pub oct_encode_by : Float → Float → Float → ℤ
+oct_encode_by vx vy vz =
+    let bx0 = oct_proj_bx vx vy vz in
+    let by0 = oct_proj_by vx vy vz in
+    let bx1 = oct_wrap_inc16 bx0 in
+    let by1 = oct_wrap_inc16 by0 in
+    let e0 = oct_cand_err vx vy vz bx0 by0 in
+    let e1 = oct_cand_err vx vy vz bx0 by1 in
+    let e2 = oct_cand_err vx vy vz bx1 by0 in
+    let e3 = oct_cand_err vx vy vz bx1 by1 in
+    oct_pick_by by0 by1 (oct_argmax4_seq e0 e1 e2 e3)

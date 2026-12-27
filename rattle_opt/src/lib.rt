@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI FFI bridge (`appleseed_bridge`) exporting proved scalar (`appleseed_base`)
+//! and SIMD (`appleseed_opt`) octahedral unit vector codec kernels.
+
+use appleseed_base::{oct_decode_batch_base, oct_encode_batch_base};
+use appleseed_opt::{oct_decode_batch_opt, oct_encode_batch_opt};
+
+#[unsafe(no_mangle)]
+pub extern "C" fn appleseed_oct_encode_base(src: &[f32], dst: &mut [i16], n: usize)
+    requires { (length src.now ≡ n * 3) × (length dst.old ≡ n * 2) }
+    ensures { length dst.new ≡ length dst.old }
+{
+    oct_encode_batch_base(src, dst, n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn appleseed_oct_encode_opt(src: &[f32], dst: &mut [i16], n: usize)
+    requires { (length src.now ≡ n * 3) × (length dst.old ≡ n * 2) }
+    ensures { length dst.new ≡ length dst.old }
+{
+    oct_encode_batch_opt(src, dst, n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn appleseed_oct_decode_base(src: &[i16], dst: &mut [f32], n: usize)
+    requires { (length src.now ≡ n * 2) × (length dst.old ≡ n * 3) }
+    ensures { length dst.new ≡ length dst.old }
+{
+    oct_decode_batch_base(src, dst, n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn appleseed_oct_decode_opt(src: &[i16], dst: &mut [f32], n: usize)
+    requires { (length src.now ≡ n * 2) × (length dst.old ≡ n * 3) }
+    ensures { length dst.new ≡ length dst.old }
+{
+    oct_decode_batch_opt(src, dst, n);
+}

@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved SIMD-vectorized kernels (`appleseed_opt`) for `appleseedhq/appleseed`
+//! (`foundation::CompressedUnitVector`).
+//!
+//! Every kernel proves the exact same IEEE-754 binary32 & int16 specification as
+//! `appleseed_base` (`0 ULP` / `0` differing bits, `#![total]`, `proved = True`,
+//! 0 axioms, 0 `unsafe`):
+//! - `oct_eval4_f32x4` + `oct_argmax4_tree_rt` + `oct_encode_batch_opt`:
+//!   4-lane `f32x4` SIMD evaluation of the 2x2 neighborhood plus branchless
+//!   pairwise tree argmax proved equivalent to the sequential strict-`>` loop
+//!   for all IEEE-754 binary32 floats (including ties, zeros, infinities, NaNs).
+//! - `oct_decode_f32x8_core` + `oct_decode_batch_opt`:
+//!   8-wide AVX2 (`f32x8`) branchless octahedral decode with scalar tail.
+
+use appleseed_base::{floor16, i16_to_f32, oct_decode_one, sign_not_zero};
+use core::simd::StdFloat;
+use core::simd::prelude::*;
+use dsp_core::{add32, div32, mul32, sub32};
+
+ghost { from RattleIeee.Convert use of_int };
+ghost { from RattleIeee.Float use binary32, canonicalize };
+ghost { from native.List use get_or };
+
+const ONE_F32: f32 = 1.0_f32;
+const NEG_ONE_F32: f32 = -1.0_f32;
+const RCP_32767: f32 = 3.051850945e-5_f32; // exact 1.0f / 32767.0f = 0x38000100
+
+// ============================================================================
+// 1. 8-wide AVX2 branchless octahedral decode (`f32x8`)
+// ============================================================================
+
+#[inline(always)]
+pub fn oct_decode_f32x8_core(
+    bx: [i16; 8],
+    by: [i16; 8],
+) -> (f32x8, f32x8, f32x8)
+    ensures rx {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result.0 l ≡ specs.oct_decode_x (specs.lane_z bx l) (specs.lane_z by l)
+    }
+    ensures ry {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result.1 l ≡ specs.oct_decode_y (specs.lane_z bx l) (specs.lane_z by l)
+    }
+    ensures rz {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result.2 l ≡ specs.oct_decode_z (specs.lane_z bx l) (specs.lane_z by l)
+    }
+{
+    let fx = f32x8::from_array([
+        i16_to_f32(bx[0]), i16_to_f32(bx[1]), i16_to_f32(bx[2]), i16_to_f32(bx[3]),
+        i16_to_f32(bx[4]), i16_to_f32(bx[5]), i16_to_f32(bx[6]), i16_to_f32(bx[7]),
+    ]);
+    let fy = f32x8::from_array([
+        i16_to_f32(by[0]), i16_to_f32(by[1]), i16_to_f32(by[2]), i16_to_f32(by[3]),
+        i16_to_f32(by[4]), i16_to_f32(by[5]), i16_to_f32(by[6]), i16_to_f32(by[7]),
+    ]);
+
+    let rcp = f32x8::splat(RCP_32767);
+    let one = f32x8::splat(ONE_F32);
+    let neg_one = f32x8::splat(NEG_ONE_F32);
+    let zero = f32x8::splat(0.0_f32);
+
+    let ux0 = fx * rcp;
+    let ux_hi = one.simd_lt(ux0).select(one, ux0);
+    let ux = ux0.simd_lt(neg_one).select(neg_one, ux_hi);
+
+    let uy0 = fy * rcp;
+    let uy_hi = one.simd_lt(uy0).select(one, uy0);
+    let uy = uy0.simd_lt(neg_one).select(neg_one, uy_hi);
+
+    let ax = ux.abs();
+    let ay = uy.abs();
+    let z = one - (ax + ay);
+
+    let sx = ux.simd_lt(zero).select(neg_one, one);
+    let sy = uy.simd_lt(zero).select(neg_one, one);
+    let fold_x = (one - ay) * sx;
+    let fold_y = (one - ax) * sy;
+
+    let neg_z = z.simd_lt(zero);
+    let dx = neg_z.select(fold_x, ux);
+    let dy = neg_z.select(fold_y, uy);
+
+    let sq = (dx * dx + dy * dy) + z * z;
+    let rcp_n = one / sq.sqrt();
+    (dx * rcp_n, dy * rcp_n, z * rcp_n)
+}
+
+#[inline(never)]
+pub fn oct_decode_batch_opt(src: &[i16], dst: &mut [f32], n: usize)
+    requires { (length src.now ≡ n * 2) × (length dst.old ≡ n * 3) }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < n →
+            (specs.clane_f32 dst.new (k * 3)
+                ≡ specs.oct_decode_x (specs.lane_z src.now (k * 2)) (specs.lane_z src.now (k * 2 + 1)))
+            × (specs.clane_f32 dst.new (k * 3 + 1)
+                ≡ specs.oct_decode_y (specs.lane_z src.now (k * 2)) (specs.lane_z src.now (k * 2 + 1)))
+            × (specs.clane_f32 dst.new (k * 3 + 2)
+                ≡ specs.oct_decode_z (specs.lane_z src.now (k * 2)) (specs.lane_z src.now (k * 2 + 1)))
+    }
+{
+    let mut i: usize = 0;
+    'dec_main: while i + 8 <= n {
+        let s = i * 2;
+        let bx: [i16; 8] = [
+            src[s], src[s + 2], src[s + 4], src[s + 6],
+            src[s + 8], src[s + 10], src[s + 12], src[s + 14],
+        ];
+        let by: [i16; 8] = [
+            src[s + 1], src[s + 3], src[s + 5], src[s + 7],
+            src[s + 9], src[s + 11], src[s + 13], src[s + 15],
+        ];
+        let (rx, ry, rz) = oct_decode_f32x8_core(bx, by);
+        let ax = rx.to_array();
+        let ay = ry.to_array();
+        let az = rz.to_array();
+        let mut l: usize = 0;
+        'dec_scatter: while l < 8 {
+            let off = (i + l) * 3;
+            dst[off] = ax[l];
+            dst[off + 1] = ay[l];
+            dst[off + 2] = az[l];
+            l += 1;
+        }
+        i += 8;
+    }
+    'dec_tail: while i < n {
+        let (x, y, z) = oct_decode_one(src[i * 2], src[i * 2 + 1]);
+        let off = i * 3;
+        dst[off] = x;
+        dst[off + 1] = y;
+        dst[off + 2] = z;
+        i += 1;
+    }
+}
+
+// ============================================================================
+// 2. 4-lane SIMD neighborhood evaluation (`f32x4`) + branchless tree argmax
+// ============================================================================
+
+#[inline(always)]
+pub fn oct_eval4_f32x4(
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    bx0: i16,
+    bx1: i16,
+    by0: i16,
+    by1: i16,
+) -> f32x4
+    ensures c0 { specs.clane_f32 result 0 ≡ specs.oct_cand_err vx vy vz bx0 by0 }
+    ensures c1 { specs.clane_f32 result 1 ≡ specs.oct_cand_err vx vy vz bx0 by1 }
+    ensures c2 { specs.clane_f32 result 2 ≡ specs.oct_cand_err vx vy vz bx1 by0 }
+    ensures c3 { specs.clane_f32 result 3 ≡ specs.oct_cand_err vx vy vz bx1 by1 }
+{
+    let fx = f32x4::from_array([
+        i16_to_f32(bx0), i16_to_f32(bx0), i16_to_f32(bx1), i16_to_f32(bx1),
+    ]);
+    let fy = f32x4::from_array([
+        i16_to_f32(by0), i16_to_f32(by1), i16_to_f32(by0), i16_to_f32(by1),
+    ]);
+
+    let rcp = f32x4::splat(RCP_32767);
+    let one = f32x4::splat(ONE_F32);
+    let neg_one = f32x4::splat(NEG_ONE_F32);
+    let zero = f32x4::splat(0.0_f32);
+
+    let ux0 = fx * rcp;
+    let ux_hi = one.simd_lt(ux0).select(one, ux0);
+    let ux = ux0.simd_lt(neg_one).select(neg_one, ux_hi);
+
+    let uy0 = fy * rcp;
+    let uy_hi = one.simd_lt(uy0).select(one, uy0);
+    let uy = uy0.simd_lt(neg_one).select(neg_one, uy_hi);
+
+    let ax = ux.abs();
+    let ay = uy.abs();
+    let z = one - (ax + ay);
+
+    let sx = ux.simd_lt(zero).select(neg_one, one);
+    let sy = uy.simd_lt(zero).select(neg_one, one);
+    let fold_x = (one - ay) * sx;
+    let fold_y = (one - ax) * sy;
+
+    let neg_z = z.simd_lt(zero);
+    let dx = neg_z.select(fold_x, ux);
+    let dy = neg_z.select(fold_y, uy);
+
+    let sq = (dx * dx + dy * dy) + z * z;
+    let rcp_n = one / sq.sqrt();
+    let nx = dx * rcp_n;
+    let ny = dy * rcp_n;
+    let nz = z * rcp_n;
+
+    let dp = (f32x4::splat(vx) * nx + f32x4::splat(vy) * ny) + f32x4::splat(vz) * nz;
+    dp.abs()
+}
+
+#[inline(always)]
+pub fn oct_argmax4_tree_rt(errs: f32x4) -> u32
+    ensures {
+        result ≡ specs.oct_argmax4_seq
+            (specs.clane_f32 errs 0)
+            (specs.clane_f32 errs 1)
+            (specs.clane_f32 errs 2)
+            (specs.clane_f32 errs 3)
+    }
+{
+    let a = errs.to_array();
+    let (e0, t0): (f32, u32) = if 0.0_f32 < a[0] { (a[0], 1) } else { (0.0_f32, 0) };
+    let (e1, t1): (f32, u32) = if 0.0_f32 < a[1] { (a[1], 2) } else { (0.0_f32, 0) };
+    let (e2, t2): (f32, u32) = if 0.0_f32 < a[2] { (a[2], 3) } else { (0.0_f32, 0) };
+    let (e3, t3): (f32, u32) = if 0.0_f32 < a[3] { (a[3], 4) } else { (0.0_f32, 0) };
+
+    let (w01_e, w01_t): (f32, u32) = if e0 < e1 { (e1, t1) } else { (e0, t0) };
+    let (w23_e, w23_t): (f32, u32) = if e2 < e3 { (e3, t3) } else { (e2, t2) };
+    if w01_e < w23_e { w23_t } else { w01_t }
+}
+
+#[inline(always)]
+pub fn oct_encode_one_opt(vx: f32, vy: f32, vz: f32) -> (i16, i16)
+    ensures rx { result.0 ≡ specs.oct_encode_bx vx vy vz }
+    ensures ry { result.1 ≡ specs.oct_encode_by vx vy vz }
+{
+    let inv_l1 = div32(ONE_F32, add32(add32(vx.abs(), vy.abs()), vz.abs()));
+    let px_pos = mul32(vx, inv_l1);
+    let py_pos = mul32(vy, inv_l1);
+    let px_neg = mul32(sub32(ONE_F32, py_pos.abs()), sign_not_zero(vx));
+    let py_neg = mul32(sub32(ONE_F32, px_pos.abs()), sign_not_zero(vy));
+    let le_zero = vz <= 0.0_f32;
+
+    let bx0 = floor16(if le_zero { px_neg } else { px_pos });
+    let by0 = floor16(if le_zero { py_neg } else { py_pos });
+    let bx1 = bx0.wrapping_add(1);
+    let by1 = by0.wrapping_add(1);
+
+    let errs = oct_eval4_f32x4(vx, vy, vz, bx0, bx1, by0, by1);
+    let tag = oct_argmax4_tree_rt(errs);
+
+    if tag == 1 {
+        (bx0, by0)
+    } else if tag == 2 {
+        (bx0, by1)
+    } else if tag == 3 {
+        (bx1, by0)
+    } else if tag == 4 {
+        (bx1, by1)
+    } else {
+        (0, 0)
+    }
+}
+
+#[inline(never)]
+pub fn oct_encode_batch_opt(src: &[f32], dst: &mut [i16], n: usize)
+    requires { (length src.now ≡ n * 3) × (length dst.old ≡ n * 2) }
+    ensures len { length dst.new ≡ length dst.old }
+    ensures vals {
+        (k : ℕ) → k < n →
+            (specs.lane_z dst.new (k * 2)
+                ≡ specs.oct_encode_bx
+                    (specs.lane_f32 src.now (k * 3))
+                    (specs.lane_f32 src.now (k * 3 + 1))
+                    (specs.lane_f32 src.now (k * 3 + 2)))
+            × (specs.lane_z dst.new (k * 2 + 1)
+                ≡ specs.oct_encode_by
+                    (specs.lane_f32 src.now (k * 3))
+                    (specs.lane_f32 src.now (k * 3 + 1))
+                    (specs.lane_f32 src.now (k * 3 + 2)))
+    }
+{
+    let mut i: usize = 0;
+    'enc_opt: while i < n {
+        let s = i * 3;
+        let (bx, by) = oct_encode_one_opt(src[s], src[s + 1], src[s + 2]);
+        let d = i * 2;
+        dst[d] = bx;
+        dst[d + 1] = by;
+        i += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use appleseed_base::{oct_decode_batch_base, oct_encode_batch_base};
+
+    #[test]
+    fn test_opt_matches_base_10_vectors() {
+        let src: [f32; 30] = [
+            1.0, 0.0, 0.0,
+            -1.0, 0.0, 0.0,
+            0.0, 1.0, 0.0,
+            0.0, -1.0, 0.0,
+            0.0, 0.0, 1.0,
+            0.0, 0.0, -1.0,
+            0.57735026, 0.57735026, 0.57735026,
+            -0.57735026, 0.57735026, -0.57735026,
+            0.8944272, 0.0, -0.4472136,
+            0.0, -0.6, -0.8,
+        ];
+        let mut bits_b: [i16; 20] = [0; 20];
+        let mut bits_o: [i16; 20] = [0; 20];
+        let mut dec_b: [f32; 30] = [0.0; 30];
+        let mut dec_o: [f32; 30] = [0.0; 30];
+        oct_encode_batch_base(&src, &mut bits_b, 10);
+        oct_encode_batch_opt(&src, &mut bits_o, 10);
+        oct_decode_batch_base(&bits_b, &mut dec_b, 10);
+        oct_decode_batch_opt(&bits_o, &mut dec_o, 10);
+        let mut k: usize = 0;
+        while k < 20 {
+            assert_eq!(bits_b[k], bits_o[k]);
+            k += 1;
+        }
+        let mut j: usize = 0;
+        while j < 30 {
+            assert_eq!(dec_b[j].to_bits(), dec_o[j].to_bits());
+            j += 1;
+        }
+    }
+}

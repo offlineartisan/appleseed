@@ -1,0 +1,203 @@
+-- SPDX-License-Identifier: MIT
+-- 0-axiom IEEE-754 proof that the branchless 4-lane pairwise tree reduction
+-- (`oct_argmax4_tree`) agrees identically with the sequential strict-`>` loop
+-- (`oct_argmax4_seq`) for EVERY 4-tuple of IEEE-754 floats (finite, ±0, ±inf, NaN, ties).
+
+from Prim.Native.Nat use ℕ
+from Rattle.appleseed_base.specs use oct_argmax4_seq, oct_argmax4_tree, oct_gate, oct_win, zero32
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.Compare use le_iff, lt_iff
+from RattleFloats.Value use val
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, fin, inf, nan
+from RattleTriples.Tests use T
+from reals.Rational.Rat use ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use total, ≤_dec, ≤_trans
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from RattleIntegers.Integer use ℤ
+
+-- Non-negative non-NaN IEEE-754 float: `fin false m e` or `inf false` (+∞).
+abbrev pub NonNeg : Float → Type 0
+NonNeg (nan _ _ _) = ⊥
+NonNeg (inf false) = Unit {0}
+NonNeg (inf true) = ⊥
+NonNeg (fin false _ _) = Unit {0}
+NonNeg (fin true _ _) = ⊥
+
+pub zero32_nn : NonNeg zero32
+zero32_nn = tt
+
+pub lt_zero_nn : (x : Float) → lt zero32 x ≡ true → NonNeg x
+lt_zero_nn (nan _ _ _) h = absurd (grind_qf only h)
+lt_zero_nn (inf false) _ = tt
+lt_zero_nn (inf true) h = absurd (grind_qf only h)
+lt_zero_nn (fin false _ _) _ = tt
+lt_zero_nn (fin true _ _) h = absurd (grind_qf only h)
+
+pub gate_nn : (e : Float) (tag : ℕ) → NonNeg (oct_gate e tag).0
+gate_nn e tag = go (lt zero32 e) refl
+  where
+    go : (b : Bool) → lt zero32 e ≡ b → NonNeg (cond {A = Float × ℕ} b (e, tag) (zero32, 0)).0
+    go true h = lt_zero_nn e h
+    go false _ = zero32_nn
+
+pub win_nn : (a b : Float × ℕ) → NonNeg a.0 → NonNeg b.0 → NonNeg (oct_win a b).0
+win_nn a b ha hb = go (lt a.0 b.0)
+  where
+    go : (c : Bool) → NonNeg (cond {A = Float × ℕ} c b a).0
+    go true = hb
+    go false = ha
+
+-- Helper: on finite floats, `lt x y ≡ false → le y x ≡ true`.
+pub lt_false_imp_le_fin : (s t : Bool) (m : ℕ) (e : ℤ) (n : ℕ) (d : ℤ) → lt (fin s m e) (fin t n d) ≡ false → le (fin t n d) (fin s m e) ≡ true
+lt_false_imp_le_fin s t m e n d h = grind_qf only h
+
+-- 1. Strict transitivity on NonNeg floats: a < b ∧ b < c ⇒ a < c.
+pub lt_trans_nn :
+    (a b c : Float) → NonNeg a → NonNeg b → NonNeg c
+    → lt a b ≡ true → lt b c ≡ true → lt a c ≡ true
+lt_trans_nn (nan _ _ _) _ _ ha _ _ _ _ = absurd ha
+lt_trans_nn _ (nan _ _ _) _ _ hb _ _ _ = absurd hb
+lt_trans_nn _ _ (nan _ _ _) _ _ hc _ _ = absurd hc
+lt_trans_nn (inf true) _ _ ha _ _ _ _ = absurd ha
+lt_trans_nn _ (inf true) _ _ hb _ _ _ = absurd hb
+lt_trans_nn _ _ (inf true) _ _ hc _ _ = absurd hc
+lt_trans_nn (fin true _ _) _ _ ha _ _ _ _ = absurd ha
+lt_trans_nn _ (fin true _ _) _ _ hb _ _ _ = absurd hb
+lt_trans_nn _ _ (fin true _ _) _ _ hc _ _ = absurd hc
+lt_trans_nn (inf false) (inf false) _ _ _ _ hab _ = absurd (grind_qf only hab)
+lt_trans_nn (inf false) (fin false _ _) _ _ _ _ hab _ = absurd (grind_qf only hab)
+lt_trans_nn (fin false _ _) (inf false) (inf false) _ _ _ _ hbc = absurd (grind_qf only hbc)
+lt_trans_nn (fin false _ _) (inf false) (fin false _ _) _ _ _ _ hbc = absurd (grind_qf only hbc)
+lt_trans_nn (fin false _ _) (fin false _ _) (inf false) _ _ _ _ _ = refl
+lt_trans_nn (fin false m e) (fin false n d) (fin false p f) _ _ _ hab hbc =
+    let a = fin false m e in
+    let b = fin false n d in
+    let c = fin false p f in
+    let h1 : val a < val b = (lt_iff a b tt tt).0 (T_of_true _ hab) in
+    let h2 : val b < val c = (lt_iff b c tt tt).0 (T_of_true _ hbc) in
+    let h3 : val a < val c = λ hca. h2 (≤_trans _ _ _ hca (total _ _ h1)) in
+    true_of_T _ ((lt_iff a c tt tt).1 h3)
+
+-- 2. Negative transitivity on NonNeg floats: ¬(a < b) ∧ ¬(b < c) ⇒ ¬(a < c).
+pub lt_ntrans_nn :
+    (a b c : Float) → NonNeg a → NonNeg b → NonNeg c
+    → lt a b ≡ false → lt b c ≡ false → lt a c ≡ false
+lt_ntrans_nn (nan _ _ _) _ _ ha _ _ _ _ = absurd ha
+lt_ntrans_nn _ (nan _ _ _) _ _ hb _ _ _ = absurd hb
+lt_ntrans_nn _ _ (nan _ _ _) _ _ hc _ _ = absurd hc
+lt_ntrans_nn (inf true) _ _ ha _ _ _ _ = absurd ha
+lt_ntrans_nn _ (inf true) _ _ hb _ _ _ = absurd hb
+lt_ntrans_nn _ _ (inf true) _ _ hc _ _ = absurd hc
+lt_ntrans_nn (fin true _ _) _ _ ha _ _ _ _ = absurd ha
+lt_ntrans_nn _ (fin true _ _) _ _ hb _ _ _ = absurd hb
+lt_ntrans_nn _ _ (fin true _ _) _ _ hc _ _ = absurd hc
+lt_ntrans_nn (inf false) (inf false) (inf false) _ _ _ _ _ = refl
+lt_ntrans_nn (inf false) (inf false) (fin false _ _) _ _ _ _ _ = refl
+lt_ntrans_nn (inf false) (fin false _ _) (inf false) _ _ _ _ _ = refl
+lt_ntrans_nn (inf false) (fin false _ _) (fin false _ _) _ _ _ _ _ = refl
+lt_ntrans_nn (fin false _ _) (inf false) _ _ _ _ hab _ = absurd (grind_qf only hab)
+lt_ntrans_nn (fin false _ _) (fin false _ _) (inf false) _ _ _ _ hbc = absurd (grind_qf only hbc)
+lt_ntrans_nn (fin false m e) (fin false n d) (fin false p f) _ _ _ hab hbc =
+    let a = fin false m e in
+    let b = fin false n d in
+    let c = fin false p f in
+    let hba : val b ≤ val a = (le_iff b a tt tt).0 (T_of_true _ (lt_false_imp_le_fin false false m e n d hab)) in
+    let hcb : val c ≤ val b = (le_iff c b tt tt).0 (T_of_true _ (lt_false_imp_le_fin false false n d p f hbc)) in
+    let hca : val c ≤ val a = ≤_trans _ _ _ hcb hba in
+    go (lt a c) refl hca
+  where
+    go : (r : Bool) → lt (fin false m e) (fin false p f) ≡ r → val (fin false p f) ≤ val (fin false m e) → lt (fin false m e) (fin false p f) ≡ false
+    go false h _ = h
+    go true hac hca = absurd ((lt_iff (fin false m e) (fin false p f) tt tt).0 (T_of_true _ hac) hca)
+
+-- 3. `lt a zero32 ≡ false` for any NonNeg `a`.
+pub lt_nn_zero : (a : Float) → NonNeg a → lt a zero32 ≡ false
+lt_nn_zero (nan _ _ _) ha = absurd ha
+lt_nn_zero (inf true) ha = absurd ha
+lt_nn_zero (inf false) _ = refl
+lt_nn_zero (fin true _ _) ha = absurd ha
+lt_nn_zero (fin false _ _) _ = grind_qf
+
+-- 4. If `NonNeg a` and `lt zero32 e ≡ false`, then `lt a e ≡ false`.
+pub lt_nn_nonpos : (a e : Float) → NonNeg a → lt zero32 e ≡ false → lt a e ≡ false
+lt_nn_nonpos a (nan _ _ _) _ _ = grind_qf
+lt_nn_nonpos a (inf true) ha _ = elim a as (λ x. NonNeg x → lt x (inf true) ≡ false) [
+  | nan _ _ _ ↦ λ h. absurd h
+  | inf false ↦ λ _. refl
+  | inf true ↦ λ h. absurd h
+  | fin false _ _ ↦ λ _. refl
+  | fin true _ _ ↦ λ h. absurd h
+] ha
+lt_nn_nonpos _ (inf false) _ h0 = absurd (grind_qf only h0)
+lt_nn_nonpos a (fin true _ _) ha _ = elim a as (λ x. NonNeg x → lt x (fin true _ _) ≡ false) [
+  | nan _ _ _ ↦ λ h. absurd h
+  | inf false ↦ λ _. refl
+  | inf true ↦ λ h. absurd h
+  | fin false _ _ ↦ λ _. refl
+  | fin true _ _ ↦ λ h. absurd h
+] ha
+lt_nn_nonpos a (fin false m e) ha h0 =
+    lt_ntrans_nn a zero32 (fin false m e) ha zero32_nn tt (lt_nn_zero a ha) h0
+
+-- 5. Gating equivalence: `oct_win a (e, tag) ≡ oct_win a (oct_gate e tag)` when `NonNeg a.0`.
+pub win_gate : (a : Float × ℕ) (e : Float) (tag : ℕ) → NonNeg a.0 → oct_win a (e, tag) ≡ oct_win a (oct_gate e tag)
+win_gate a e tag ha = go (lt zero32 e) refl
+  where
+    go : (b : Bool) → lt zero32 e ≡ b → oct_win a (e, tag) ≡ oct_win a (cond b (e, tag) (zero32, 0))
+    go true _ = refl
+    go false h0 =
+      let h1 : lt a.0 e ≡ false = lt_nn_nonpos a.0 e ha h0 in
+      let h2 : lt a.0 zero32 ≡ false = lt_nn_zero a.0 ha in
+      grind_qf only (h1, h2)
+
+-- 6. Associativity of `oct_win` on NonNeg triples.
+pub win_assoc :
+    (a b c : Float × ℕ) → NonNeg a.0 → NonNeg b.0 → NonNeg c.0
+    → oct_win (oct_win a b) c ≡ oct_win a (oct_win b c)
+win_assoc a b c ha hb hc = go (lt a.0 b.0) refl (lt b.0 c.0) refl (lt a.0 c.0) refl
+  where
+    go :
+      (ab : Bool) → lt a.0 b.0 ≡ ab
+      → (bc : Bool) → lt b.0 c.0 ≡ bc
+      → (ac : Bool) → lt a.0 c.0 ≡ ac
+      → oct_win (oct_win a b) c ≡ oct_win a (oct_win b c)
+    go true hab true hbc false hac =
+      absurd (grind_qf only (hac, lt_trans_nn a.0 b.0 c.0 ha hb hc hab hbc))
+    go false hab false hbc true hac =
+      absurd (grind_qf only (hac, lt_ntrans_nn a.0 b.0 c.0 ha hb hc hab hbc))
+    go true hab true hbc true hac = grind_qf only (hab, hbc, hac)
+    go true hab false hbc true hac = grind_qf only (hab, hbc, hac)
+    go true hab false hbc false hac = grind_qf only (hab, hbc, hac)
+    go false hab true hbc true hac = grind_qf only (hab, hbc, hac)
+    go false hab true hbc false hac = grind_qf only (hab, hbc, hac)
+    go false hab false hbc false hac = grind_qf only (hab, hbc, hac)
+
+-- 7. Main theorem: branchless tree reduction ≡ sequential strict-`>` argmax for ALL floats.
+pub oct_argmax4_tree_eq_seq :
+    (e0 e1 e2 e3 : Float) → oct_argmax4_tree e0 e1 e2 e3 ≡ oct_argmax4_seq e0 e1 e2 e3
+oct_argmax4_tree_eq_seq e0 e1 e2 e3 =
+    let g0 = oct_gate e0 1 in
+    let g1 = oct_gate e1 2 in
+    let g2 = oct_gate e2 3 in
+    let g3 = oct_gate e3 4 in
+    let h0 : NonNeg g0.0 = gate_nn e0 1 in
+    let h1 : NonNeg g1.0 = gate_nn e1 2 in
+    let h2 : NonNeg g2.0 = gate_nn e2 3 in
+    let h3 : NonNeg g3.0 = gate_nn e3 4 in
+    let s1 = oct_win (zero32, 0) (e0, 1) in
+    let s2 = oct_win s1 (e1, 2) in
+    let s3 = oct_win s2 (e2, 3) in
+    let step1 : oct_win (oct_win g0 g1) (oct_win g2 g3) ≡ oct_win (oct_win (oct_win g0 g1) g2) g3 =
+      sym (win_assoc (oct_win g0 g1) g2 g3 (win_nn g0 g1 h0 h1) h2 h3) in
+    let hg1 : oct_win g0 g1 ≡ s2 = sym (win_gate g0 e1 2 h0) in
+    let hg2 : oct_win (oct_win g0 g1) g2 ≡ s3 =
+      ap (λ x. oct_win x g2) hg1 ∙ sym (win_gate s2 e2 3 (subst_nn hg1 (win_nn g0 g1 h0 h1))) in
+    let hg3 : oct_win (oct_win (oct_win g0 g1) g2) g3 ≡ oct_win s3 (e3, 4) =
+      ap (λ x. oct_win x g3) hg2 ∙ sym (win_gate s3 e3 4 (subst_nn hg2 (win_nn (oct_win g0 g1) g2 (win_nn g0 g1 h0 h1) h2))) in
+    ap (λ p. p.1) (step1 ∙ hg3)
+  where
+    subst_nn : {x y : Float × ℕ} → x ≡ y → NonNeg x.0 → NonNeg y.0
+    subst_nn eq hx = rw (sym eq) hx
