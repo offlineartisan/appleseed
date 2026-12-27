@@ -122,7 +122,7 @@ pub fn oct_decode_batch_opt(src: &[i16], dst: &mut [f32], n: usize)
         let mut l: usize = 0;
         'dec_scatter: while l < 8 {
             let off = (i + l) * 3;
-            dst[off] = ay[l];
+            dst[off] = ax[l];
             dst[off + 1] = ay[l];
             dst[off + 2] = az[l];
             l += 1;
