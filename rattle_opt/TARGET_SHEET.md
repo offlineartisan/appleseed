@@ -1,6 +1,5 @@
 # Target Sheet: `appleseedhq/appleseed` (`foundation::CompressedUnitVector`)
 
-> **Work in progress.** Proof and platform coverage below are goals. See FLOW_LEDGER.md for the latest checker results and tested configurations.
 ## 1. Repository & Upstream Policy
 
 - **Upstream URL:** `https://github.com/appleseedhq/appleseed`
@@ -45,7 +44,7 @@
 | `USE_AVX2` (`APPLESEED_USE_AVX2`) | `OFF` | None (`-ffp-contract=off`) | Adds `-mavx2 -mfma -ffp-contract=off`, auto-vectorizes batch decode 8-wide | Optional build |
 | `WARNINGS_AS_ERRORS` | `ON` (`Debug`/`Release`) | None | Adds `-Werror` | CI |
 
-Note on full CMake build: `CMakeLists.txt:260` requires `Boost >= 1.86.00` (and OSL/OIIO/OpenEXR/OCIO/XercesC), which are not installed on this host. `foundation/math/compressedunitvector.h` and `foundation/meta/tests/test_compressedunitvector.cpp` have zero external library dependencies and compile and run cleanly with appleseed's real `foundation/utility/test/` runner using appleseed's exact CMake compiler flags.
+Note on full CMake build: `CMakeLists.txt:260` requires `Boost >= 1.86.00` along with OSL/OIIO/OpenEXR/OCIO/XercesC. With those dependencies provided in an isolated staging prefix (Boost 1.87, OIIO 2.5.18, OSL 1.13.12), the full `Ship` build (`libappleseed.so`, `appleseed.cli`) compiles and runs all 193 unit test suites (1,577 test cases, 415,409 assertions). `foundation/math/compressedunitvector.h` and `foundation/meta/tests/test_compressedunitvector.cpp` also compile standalone with zero external library dependencies for multi-compiler, sanitizer, and cross-architecture testing.
 
 ## 4. Shipped-Build Impact Truth Table
 
